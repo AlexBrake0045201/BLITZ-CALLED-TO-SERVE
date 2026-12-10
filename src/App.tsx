@@ -1372,7 +1372,7 @@ export default function App() {
 
       {/* Mobile GTA-Style Multitouch Controls */}
       {showGameHud &&
-        (isMobile || platformMode === 'mobile') &&
+        platformMode === 'mobile' &&
         !shutterFlash &&
         !pedestrianEncounter &&
         !doorEncounter &&

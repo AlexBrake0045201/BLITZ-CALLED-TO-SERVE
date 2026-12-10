@@ -12,13 +12,6 @@ const ACTIVE_MAX_FPS = 60;
 const ECO_MAX_FPS = 28;
 const FRAME_JITTER_TOLERANCE_MS = 0.85;
 
-/**
- * Hardware & battery ThermalGuard for mobile and desktop WebGL rendering.
- * - Detects touch/mobile hardware to apply conservative renderer settings (antialias: false, default powerPreference).
- * - Enforces pixel ratio caps (<= 1.5 mobile, <= 2.0 desktop, 1.0 software WebGL).
- * - Runs a deterministic Frame Pacer capped at <= 60 FPS active and ~28 FPS Eco Mode when menus/modals are open or tab is hidden.
- * - Prevents delta-time spikes when returning from background tabs.
- */
 export class ThermalGuard {
   public readonly isMobileDevice: boolean;
   private platformMode: ThermalPlatformMode;
@@ -106,12 +99,12 @@ export class ThermalGuard {
       return 1;
     }
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    return Math.min(dpr, 2);
+    return Math.min(dpr, 1.25);
   }
 
   public getShadowMapResolution(mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 512;
-    return mode === 'mobile' || this.isMobileDevice ? 512 : 2048;
+    return mode === 'mobile' || this.isMobileDevice ? 512 : 1024;
   }
 
   public getPbrTextureSize(mode: ThermalPlatformMode = this.platformMode): number {
@@ -133,10 +126,6 @@ export class ThermalGuard {
     this.lastRenderTimeMs = 0;
   }
 
-  /**
-   * Frame Pacer check: returns true if enough time has elapsed for the current target FPS,
-   * and outputs a safely clamped delta time (seconds) free of background-resume spikes.
-   */
   public shouldProcessFrame(nowMs: number): boolean {
     if (this.documentHidden) {
       return false;
@@ -153,9 +142,6 @@ export class ThermalGuard {
     return true;
   }
 
-  /**
-   * Computes clamped simulation delta time (max 0.05s) and advances the clock cleanly.
-   */
   public consumeDeltaSeconds(nowMs: number): number {
     if (this.lastTickTimeMs === 0) {
       this.lastTickTimeMs = nowMs;
@@ -164,7 +150,7 @@ export class ThermalGuard {
     const rawDt = (nowMs - this.lastTickTimeMs) / 1000;
     this.lastTickTimeMs = nowMs;
     if (rawDt <= 0) return 1 / 60;
-    return rawDt > 0.05 ? 0.05 : rawDt;
+    return rawDt > 0.14 ? 0.14 : rawDt;
   }
 
   private notifyState(): void {

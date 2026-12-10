@@ -228,7 +228,7 @@ export class CalledToServeEngine {
   private photoModeActive = false;
   private dialogueFocusActive = false;
   private photoHudThrottle = 0;
-  private currentShadowHalf = 32;
+  private currentShadowHalf = 16;
   private readonly baseFogDensity = 0.0031;
 
   private outdoorRoot: THREE.Group | null = null;
@@ -544,7 +544,7 @@ export class CalledToServeEngine {
       this.scene.add(this.hemiLight);
     }
 
-    const shadowHalf = 26;
+    const shadowHalf = 16;
     const initialShadowRes = this.thermalGuard.getShadowMapResolution(this.platformMode);
     this.sunLight = new THREE.DirectionalLight(0xffe4bd, this.isMobileLite ? 1.85 : 2.55);
     this.sunLight.position.copy(SUN_DIRECTION).multiplyScalar(78);
@@ -699,6 +699,7 @@ export class CalledToServeEngine {
     }
 
     const allowShadows = !this.isSoftwareGl && !this.isMobileLite;
+    const worldCastShadows = false;
 
     // Build instanced organic Brazilian trees & safe lawn shrubs on extracted GLB anchors
     this.vegetation = buildNeighborhoodVegetation({
@@ -708,7 +709,7 @@ export class CalledToServeEngine {
       playerSpawn: loadedMap.playerSpawn,
       companionSpawn: loadedMap.companionSpawn,
       maxAnisotropy: maxAniso,
-      castShadows: allowShadows,
+      castShadows: worldCastShadows,
       resourceTracker: this.resourceTracker,
       mobileLite: this.isMobileLite,
     });
@@ -718,7 +719,7 @@ export class CalledToServeEngine {
     // Casa-Piloto do Plot_3 (Casa 1) em estilo residencial brasileiro contemporâneo
     const pilotHouse = buildPlot3PilotHouse(
       maxAniso,
-      allowShadows,
+      worldCastShadows,
       this.resourceTracker,
       this.isMobileLite
     );
@@ -729,7 +730,7 @@ export class CalledToServeEngine {
     const neighborhoodHouses = buildNeighborhoodDetachedHouses(
       loadedMap.detachedHouseSlots,
       maxAniso,
-      allowShadows,
+      worldCastShadows,
       loadedMap.colliders.spatialGrid,
       this.resourceTracker,
       this.isMobileLite
@@ -741,7 +742,7 @@ export class CalledToServeEngine {
     const chapel = buildNeighborhoodChapel({
       colliders: loadedMap.colliders,
       detachedHouseSlots: loadedMap.detachedHouseSlots,
-      castShadows: allowShadows,
+      castShadows: worldCastShadows,
       resourceTracker: this.resourceTracker,
       mobileLite: this.isMobileLite,
     });
@@ -758,7 +759,7 @@ export class CalledToServeEngine {
       playerSpawn: loadedMap.playerSpawn,
       companionSpawn: loadedMap.companionSpawn,
       maxAnisotropy: maxAniso,
-      castShadows: allowShadows,
+      castShadows: worldCastShadows,
       resourceTracker: this.resourceTracker,
       mobileLite: this.isMobileLite,
     });
@@ -810,11 +811,17 @@ export class CalledToServeEngine {
       this.gpsGuide = null;
     });
 
+    loadedMap.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = false;
+      }
+    });
+
     // Living Neighborhood: calm instanced street traffic & day-active residents (capped on Mobile Lite)
     this.trafficSystem = new TrafficSystem(
       loadedMap.colliders,
       this.resourceTracker,
-      allowShadows,
+      false,
       this.isMobileLite,
       loadedMap.parkedCarShadows
     );
@@ -824,7 +831,7 @@ export class CalledToServeEngine {
       loadedMap.colliders,
       this.doorTargets,
       this.resourceTracker,
-      allowShadows,
+      false,
       this.isMobileLite
     );
     this.outdoorRoot.add(this.residentsSystem.group);
@@ -2169,7 +2176,7 @@ export class CalledToServeEngine {
       this.sunLight.shadow.camera.bottom = -shadowHalf;
       this.sunLight.shadow.camera.updateProjectionMatrix();
     }
-    const mapRes = this.sunLight.shadow.mapSize.x || 2048;
+    const mapRes = this.sunLight.shadow.mapSize.x || 1024;
     const shadowTexel = (this.currentShadowHalf * 2) / mapRes;
     const sx = Math.round(targetX / shadowTexel) * shadowTexel;
     const sz = Math.round(targetZ / shadowTexel) * shadowTexel;
@@ -2216,7 +2223,7 @@ export class CalledToServeEngine {
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.scene.fog.density = this.baseFogDensity;
       }
-      this.updateShadowFrustum(this.player.x, this.player.z, 32);
+      this.updateShadowFrustum(this.player.x, this.player.z, 16);
       this.thirdPersonCam.restoreToCamera(this.camera);
       this.atmosphericSky?.update(
         this.elapsedTime,
@@ -3711,7 +3718,7 @@ export class CalledToServeEngine {
         );
         this.vegetation?.update(this.elapsedTime);
         this.urbanEnhancements?.update(this.elapsedTime);
-        this.updateShadowFrustum(this.player.x, this.player.z, 38);
+        this.updateShadowFrustum(this.player.x, this.player.z, 16);
         const clockSnap = this.dayCycle?.update(dt, this.player.x, this.player.z, true);
         const nf = clockSnap?.nightFactor ?? 0;
         this.bicycle?.setHeadlightIntensity(nf);
@@ -3724,7 +3731,9 @@ export class CalledToServeEngine {
           this.companion.z,
           this.bicycle?.x ?? 999,
           this.bicycle?.z ?? 999,
-          nf
+          nf,
+          this.camera.position.x,
+          this.camera.position.z
         );
         this.residentsSystem?.update(
           dt,
@@ -3794,7 +3803,7 @@ export class CalledToServeEngine {
           180
         );
         const shadowHalf = Math.round(
-          THREE.MathUtils.lerp(32, 115, THREE.MathUtils.clamp((telemetry.altitude - 8) / 110, 0, 1))
+          THREE.MathUtils.lerp(16, 64, THREE.MathUtils.clamp((telemetry.altitude - 8) / 110, 0, 1))
         );
         this.updateShadowFrustum(focusX, focusZ, shadowHalf);
         const clockSnap = this.dayCycle?.update(dt, focusX, focusZ, this.inputPaused);
@@ -3922,7 +3931,7 @@ export class CalledToServeEngine {
         this.renderSceneFrame();
 
         this.hudThrottle += dt;
-        if (this.hudThrottle >= 0.05) {
+        if (this.hudThrottle >= 0.25) {
           this.hudThrottle = 0;
           this.callbacks.onFrameHud({
             playerX: this.player.x,
@@ -4297,8 +4306,8 @@ export class CalledToServeEngine {
         this.vegetation?.update(this.elapsedTime);
         this.urbanEnhancements?.update(this.elapsedTime);
 
-        // Texel-snapped directional sun shadow frustum + full day-night cycle + living neighborhood
-        this.updateShadowFrustum(this.player.x, this.player.z, this.isRidingBike ? 32 : 26);
+        // Texel-snapped directional sun shadow frustum (32x32m focused on Elders) + full day-night cycle + living neighborhood
+        this.updateShadowFrustum(this.player.x, this.player.z, 16);
         const clockSnap = this.dayCycle?.update(dt, this.player.x, this.player.z, this.inputPaused);
         const nf = clockSnap?.nightFactor ?? 0;
         if (this.dustMotes && this.dayCycle) {
@@ -4314,6 +4323,8 @@ export class CalledToServeEngine {
         }
         this.bicycle?.setHeadlightIntensity(nf);
         this.companionBicycle?.setHeadlightIntensity(nf);
+        const camX = this.camera.position.x;
+        const camZ = this.camera.position.z;
         if (!this.inputPaused) {
           this.trafficSystem?.update(
             dt,
@@ -4323,7 +4334,9 @@ export class CalledToServeEngine {
             this.companion.z,
             this.bicycle?.x ?? 999,
             this.bicycle?.z ?? 999,
-            nf
+            nf,
+            camX,
+            camZ
           );
           this.residentsSystem?.update(
             dt,
@@ -4355,7 +4368,7 @@ export class CalledToServeEngine {
         this.renderSceneFrame();
 
         this.hudThrottle += dt;
-        if (this.hudThrottle >= 0.032) {
+        if (this.hudThrottle >= 0.25) {
           this.hudThrottle = 0;
           this.callbacks.onFrameHud({
             playerX: this.player.x,
