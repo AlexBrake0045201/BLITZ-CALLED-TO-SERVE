@@ -2113,18 +2113,121 @@ float gsNoise(vec2 p) {
   const obstacleTopY = new Float32Array(totalCells).fill(-999);
   const segThreshSq = (cellSize * 0.52) ** 2;
 
+  const LOW_OBSTACLE_HEIGHT_LIMIT = 0.35;
+
+  const computeComponentBlockMask = (
+    mesh: THREE.Mesh,
+    pos: THREE.BufferAttribute,
+    idx: THREE.BufferAttribute | null,
+    triCount: number
+  ): { skipAll: boolean; compBlocks: Uint8Array | null; find: ((a: number) => number) | null } => {
+    const vCount = pos.count;
+    const mw = mesh.matrixWorld;
+    const worldYs = new Float32Array(vCount);
+    let meshMinY = Infinity;
+    let meshMaxY = -Infinity;
+
+    for (let i = 0; i < vCount; i++) {
+      _vA.fromBufferAttribute(pos, i).applyMatrix4(mw);
+      worldYs[i] = _vA.y;
+      if (_vA.y < meshMinY) meshMinY = _vA.y;
+      if (_vA.y > meshMaxY) meshMaxY = _vA.y;
+    }
+
+    if (meshMaxY - meshMinY <= LOW_OBSTACLE_HEIGHT_LIMIT || meshMaxY <= LOW_OBSTACLE_HEIGHT_LIMIT) {
+      return { skipAll: true, compBlocks: null, find: null };
+    }
+
+    const parent = new Int32Array(vCount);
+    for (let i = 0; i < vCount; i++) parent[i] = i;
+
+    const find = (a: number): number => {
+      while (parent[a] !== a) {
+        parent[a] = parent[parent[a]];
+        a = parent[a];
+      }
+      return a;
+    };
+    const unite = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+
+    const vMap = new Map<string, number>();
+    for (let i = 0; i < vCount; i++) {
+      const k = `${Math.round(pos.getX(i) * 500)},${Math.round(pos.getY(i) * 500)},${Math.round(pos.getZ(i) * 500)}`;
+      const existing = vMap.get(k);
+      if (existing !== undefined) unite(existing, i);
+      else vMap.set(k, i);
+    }
+
+    for (let t = 0; t < triCount; t++) {
+      const a = idx ? idx.getX(t * 3) : t * 3;
+      const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+      unite(a, b);
+      unite(a, c);
+    }
+
+    const compMinY = new Float32Array(vCount).fill(Infinity);
+    const compMaxY = new Float32Array(vCount).fill(-Infinity);
+    const compMaxGroundY = new Float32Array(vCount).fill(-999);
+
+    for (let i = 0; i < vCount; i++) {
+      const r = find(i);
+      const wy = worldYs[i];
+      if (wy < compMinY[r]) compMinY[r] = wy;
+      if (wy > compMaxY[r]) compMaxY[r] = wy;
+
+      _vA.fromBufferAttribute(pos, i).applyMatrix4(mw);
+      const gx = Math.floor((_vA.x - minX) / cellSize);
+      const gz = Math.floor((_vA.z - minZ) / cellSize);
+      if (gx >= 0 && gx < cols && gz >= 0 && gz < rows) {
+        const g0 = Math.max(0, gx - 1);
+        const g1 = Math.min(cols - 1, gx + 1);
+        const r0 = Math.max(0, gz - 1);
+        const r1 = Math.min(rows - 1, gz + 1);
+        for (let nz = r0; nz <= r1; nz++) {
+          for (let nx = g0; nx <= g1; nx++) {
+            const gy = groundY[nz * cols + nx];
+            if (gy <= 1.25 && gy > compMaxGroundY[r]) {
+              compMaxGroundY[r] = gy;
+            }
+          }
+        }
+      }
+    }
+
+    const compBlocks = new Uint8Array(vCount);
+    let anyBlocks = false;
+    for (let i = 0; i < vCount; i++) {
+      if (parent[i] !== i) continue;
+      const hSpan = compMaxY[i] - compMinY[i];
+      const baseRefY = compMaxGroundY[i] > -100 ? compMaxGroundY[i] : 0.25;
+      const hAboveGround = compMaxY[i] - baseRefY;
+      if (
+        hSpan > LOW_OBSTACLE_HEIGHT_LIMIT &&
+        compMaxY[i] > LOW_OBSTACLE_HEIGHT_LIMIT &&
+        hAboveGround > LOW_OBSTACLE_HEIGHT_LIMIT
+      ) {
+        compBlocks[i] = 1;
+        anyBlocks = true;
+      }
+    }
+
+    return { skipAll: !anyBlocks, compBlocks, find };
+  };
+
+  // Pass 1: Rasterize ground surfaces & tree foliage canopies first so obstacle height filters
+  // always know exact street/sidewalk ground elevation underneath.
   rawScene.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
     const mesh = obj as THREE.Mesh;
     const matName = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material)?.name || '';
     const isGround = GROUND_MATS.has(matName);
     const isFoliage = FOLIAGE_MATS.has(matName);
-    const isDecor = NON_BLOCKING_DECOR_MATS.has(matName);
-    const isCar = CAR_MATS.has(matName);
-    const isStrippableDetached =
-      DETACHED_PLOT_PREFIX_RE.test(mesh.name) &&
-      (!DETACHED_PRESERVE_MATS.has(matName) || matName === 'Concrete (ramps, aprons)');
-    const blocksCamera = !THIN_POLE_CAMERA_SKIP.has(matName);
+    if (!isGround && !isFoliage) return;
 
     const pos = mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
     if (!pos) return;
@@ -2148,7 +2251,6 @@ float gsNoise(vec2 p) {
           : matName === 'Play court, green acrylic' || matName === 'Sand pit and safety surface'
             ? 3
             : 0;
-    const tColor = !isGround && !isDecor ? topPaletteForMat(matName) : 0;
 
     for (let t = 0; t < triCount; t++) {
       const i0 = idx ? idx.getX(t * 3) : t * 3;
@@ -2163,7 +2265,6 @@ float gsNoise(vec2 p) {
       const tMaxX = Math.max(_vA.x, _vB.x, _vC.x);
       const tMinZ = Math.min(_vA.z, _vB.z, _vC.z);
       const tMaxZ = Math.max(_vA.z, _vB.z, _vC.z);
-      const tMinY = Math.min(_vA.y, _vB.y, _vC.y);
       const tMaxY = Math.max(_vA.y, _vB.y, _vC.y);
 
       if (tMaxX < minX || tMinX > maxX || tMaxZ < minZ || tMinZ > maxZ) continue;
@@ -2182,7 +2283,6 @@ float gsNoise(vec2 p) {
       if (gx1 < gx0 || gz1 < gz0) continue;
 
       const singleCell = gx0 === gx1 && gz0 === gz1;
-
       const protectRoadFromPlotApron =
         mesh.name.startsWith('Plot_') && matName === 'Concrete (ramps, aprons)';
 
@@ -2238,51 +2338,126 @@ float gsNoise(vec2 p) {
             }
           }
         }
-      } else if (!isDecor) {
-        const blocksWalk = !isCar && tMaxY >= 0.48 && tMinY <= 2.05;
-        const marksCar = isCar && tMaxY >= 0.25 && tMinY <= 2.4;
-        if (singleCell) {
-          const cid = gz0 * cols + gx0;
-          if (blocksWalk) {
-            blocked[cid] = 1;
-            if (!isStrippableDetached) preservedBlocked[cid] = 1;
-            if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
-          }
-          if (marksCar) carGrid[cid] = 1;
-          if (!isCar && blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
-          if (!isCar && !isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
-            preservedMaxHeight[cid] = tMaxY;
-          }
-          if (!isCar && tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
-            radarTopY[cid] = tMaxY;
-            radarTop[cid] = tColor;
-          }
-        } else {
-          for (let gz = gz0; gz <= gz1; gz++) {
-            const cz = minZ + (gz + 0.5) * cellSize;
-            for (let gx = gx0; gx <= gx1; gx++) {
-              const cx = minX + (gx + 0.5) * cellSize;
-              const hit =
-                pointInTri2D(cx, cz, _vA.x, _vA.z, _vB.x, _vB.z, _vC.x, _vC.z) ||
-                distToSegSq(cx, cz, _vA.x, _vA.z, _vB.x, _vB.z) <= segThreshSq ||
-                distToSegSq(cx, cz, _vB.x, _vB.z, _vC.x, _vC.z) <= segThreshSq ||
-                distToSegSq(cx, cz, _vC.x, _vC.z, _vA.x, _vA.z) <= segThreshSq;
-              if (hit) {
-                const cid = gz * cols + gx;
-                if (blocksWalk) {
-                  blocked[cid] = 1;
-                  if (!isStrippableDetached) preservedBlocked[cid] = 1;
-                  if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
-                }
-                if (marksCar) carGrid[cid] = 1;
-                if (!isCar && blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
-                if (!isCar && !isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
-                  preservedMaxHeight[cid] = tMaxY;
-                }
-                if (!isCar && tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
-                  radarTopY[cid] = tMaxY;
-                  radarTop[cid] = tColor;
-                }
+      }
+    }
+  });
+
+  // Fill any microscopic sub-cell seam gaps in groundY with asphalt default 0.25 before obstacle pass
+  for (let i = 0; i < totalCells; i++) {
+    if (groundY[i] < -100) {
+      groundY[i] = 0.25;
+      radarGround[i] = 1;
+    }
+  }
+
+  // Pass 2: Rasterize obstacles & vehicles, ignoring any mesh/component <= 0.35m height or elevation
+  rawScene.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    const matName = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material)?.name || '';
+    const isGround = GROUND_MATS.has(matName);
+    const isFoliage = FOLIAGE_MATS.has(matName);
+    const isDecor = NON_BLOCKING_DECOR_MATS.has(matName);
+    if (isGround || isFoliage || isDecor) return;
+
+    const isCar = CAR_MATS.has(matName);
+    const isStrippableDetached =
+      DETACHED_PLOT_PREFIX_RE.test(mesh.name) &&
+      (!DETACHED_PRESERVE_MATS.has(matName) || matName === 'Concrete (ramps, aprons)');
+    const blocksCamera = !THIN_POLE_CAMERA_SKIP.has(matName);
+
+    const pos = mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+    const idx = mesh.geometry.index;
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    if (triCount === 0) return;
+    const mw = mesh.matrixWorld;
+
+    const tColor = topPaletteForMat(matName);
+    const compMask = isCar ? null : computeComponentBlockMask(mesh, pos, idx ?? null, triCount);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+
+      _vA.fromBufferAttribute(pos, i0).applyMatrix4(mw);
+      _vB.fromBufferAttribute(pos, i1).applyMatrix4(mw);
+      _vC.fromBufferAttribute(pos, i2).applyMatrix4(mw);
+
+      const tMinX = Math.min(_vA.x, _vB.x, _vC.x);
+      const tMaxX = Math.max(_vA.x, _vB.x, _vC.x);
+      const tMinZ = Math.min(_vA.z, _vB.z, _vC.z);
+      const tMaxZ = Math.max(_vA.z, _vB.z, _vC.z);
+      const tMinY = Math.min(_vA.y, _vB.y, _vC.y);
+      const tMaxY = Math.max(_vA.y, _vB.y, _vC.y);
+
+      if (tMaxX < minX || tMinX > maxX || tMaxZ < minZ || tMinZ > maxZ) continue;
+
+      const gx0 = Math.max(0, Math.floor((tMinX - minX) / cellSize));
+      const gx1 = Math.min(cols - 1, Math.floor((tMaxX - minX) / cellSize));
+      const gz0 = Math.max(0, Math.floor((tMinZ - minZ) / cellSize));
+      const gz1 = Math.min(rows - 1, Math.floor((tMaxZ - minZ) / cellSize));
+      if (gx1 < gx0 || gz1 < gz0) continue;
+
+      const singleCell = gx0 === gx1 && gz0 === gz1;
+
+      const compAllowed =
+        compMask === null
+          ? true
+          : !compMask.skipAll &&
+            compMask.compBlocks !== null &&
+            compMask.find !== null &&
+            compMask.compBlocks[compMask.find(i0)] === 1;
+
+      const blocksWalk = !isCar && compAllowed && tMaxY >= 0.48 && tMinY <= 2.05;
+      const marksCar = isCar && tMaxY >= 0.25 && tMinY <= 2.4;
+
+      if (singleCell) {
+        const cid = gz0 * cols + gx0;
+        if (blocksWalk) {
+          blocked[cid] = 1;
+          if (!isStrippableDetached) preservedBlocked[cid] = 1;
+          if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
+        } else if (!isCar && tMaxY > groundY[cid] && tMaxY - groundY[cid] <= LOW_OBSTACLE_HEIGHT_LIMIT) {
+          if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
+        }
+        if (marksCar) carGrid[cid] = 1;
+        if (!isCar && compAllowed && blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
+        if (!isCar && compAllowed && !isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
+          preservedMaxHeight[cid] = tMaxY;
+        }
+        if (!isCar && compAllowed && tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
+          radarTopY[cid] = tMaxY;
+          radarTop[cid] = tColor;
+        }
+      } else {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const cz = minZ + (gz + 0.5) * cellSize;
+          for (let gx = gx0; gx <= gx1; gx++) {
+            const cx = minX + (gx + 0.5) * cellSize;
+            const hit =
+              pointInTri2D(cx, cz, _vA.x, _vA.z, _vB.x, _vB.z, _vC.x, _vC.z) ||
+              distToSegSq(cx, cz, _vA.x, _vA.z, _vB.x, _vB.z) <= segThreshSq ||
+              distToSegSq(cx, cz, _vB.x, _vB.z, _vC.x, _vC.z) <= segThreshSq ||
+              distToSegSq(cx, cz, _vC.x, _vC.z, _vA.x, _vA.z) <= segThreshSq;
+            if (hit) {
+              const cid = gz * cols + gx;
+              if (blocksWalk) {
+                blocked[cid] = 1;
+                if (!isStrippableDetached) preservedBlocked[cid] = 1;
+                if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
+              } else if (!isCar && tMaxY > groundY[cid] && tMaxY - groundY[cid] <= LOW_OBSTACLE_HEIGHT_LIMIT) {
+                if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
+              }
+              if (marksCar) carGrid[cid] = 1;
+              if (!isCar && compAllowed && blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
+              if (!isCar && compAllowed && !isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
+                preservedMaxHeight[cid] = tMaxY;
+              }
+              if (!isCar && compAllowed && tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
+                radarTopY[cid] = tMaxY;
+                radarTop[cid] = tColor;
               }
             }
           }
@@ -2398,19 +2573,43 @@ float gsNoise(vec2 p) {
     rows
   );
 
-  // Fill any microscopic sub-cell seam gaps in groundY with asphalt default 0.25,
-  // and unlock low ground-level trims / curbs <= 0.35m for smooth step-up movement
+  // Unlock any remaining low ground-level trims/curbs/bumps/ramps <= 0.35m above local street/sidewalk level
   for (let i = 0; i < totalCells; i++) {
     if (groundY[i] < -100) {
       groundY[i] = 0.25;
       radarGround[i] = 1;
     }
-    if (blocked[i] === 1 && carGrid[i] === 0 && obstacleTopY[i] > -100 && obstacleTopY[i] - groundY[i] <= 0.35) {
-      blocked[i] = 0;
-      preservedBlocked[i] = 0;
-      if (obstacleTopY[i] > groundY[i]) {
-        groundY[i] = obstacleTopY[i];
+    if (blocked[i] === 1 && carGrid[i] === 0 && obstacleTopY[i] > -100) {
+      const gx = i % cols;
+      const gz = Math.floor(i / cols);
+      let localRefY = groundY[i] <= 1.25 ? groundY[i] : 0.25;
+      const x0 = Math.max(0, gx - 3);
+      const x1 = Math.min(cols - 1, gx + 3);
+      const z0 = Math.max(0, gz - 3);
+      const z1 = Math.min(rows - 1, gz + 3);
+      for (let nz = z0; nz <= z1; nz++) {
+        for (let nx = x0; nx <= x1; nx++) {
+          const ngy = groundY[nz * cols + nx];
+          if (ngy <= 1.25 && ngy > localRefY) {
+            localRefY = ngy;
+          }
+        }
       }
+      if (obstacleTopY[i] <= LOW_OBSTACLE_HEIGHT_LIMIT || obstacleTopY[i] - localRefY <= LOW_OBSTACLE_HEIGHT_LIMIT) {
+        blocked[i] = 0;
+        preservedBlocked[i] = 0;
+      }
+    }
+  }
+
+  for (let i = 0; i < totalCells; i++) {
+    if (
+      blocked[i] === 0 &&
+      carGrid[i] === 0 &&
+      obstacleTopY[i] > groundY[i] &&
+      obstacleTopY[i] - groundY[i] <= 0.28
+    ) {
+      groundY[i] = obstacleTopY[i];
     }
   }
 

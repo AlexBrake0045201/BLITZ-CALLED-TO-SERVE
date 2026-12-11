@@ -1590,11 +1590,23 @@ export function buildSaoPauloWorld(textures: WorldTextureSet): BuiltWorld {
   skylineInst.computeBoundingSphere();
   group.add(skylineInst);
 
+  const MIN_STATIC_COLLIDER_HEIGHT = 0.35;
+  const filteredAabbs = aabbs.filter((b) => {
+    const cx = (b.minX + b.maxX) * 0.5;
+    const cz = (b.minZ + b.maxZ) * 0.5;
+    const baseY = groundHeightAt(cx, cz);
+    return b.maxY - baseY > MIN_STATIC_COLLIDER_HEIGHT && b.maxY > MIN_STATIC_COLLIDER_HEIGHT;
+  });
+  const filteredCircles = circles.filter((c) => {
+    const baseY = groundHeightAt(c.x, c.z);
+    return c.maxY - baseY > MIN_STATIC_COLLIDER_HEIGHT && c.maxY > MIN_STATIC_COLLIDER_HEIGHT;
+  });
+
   return {
     group,
     colliders: {
-      aabbs,
-      circles,
+      aabbs: filteredAabbs,
+      circles: filteredCircles,
       roads,
       sidewalks,
       trees,

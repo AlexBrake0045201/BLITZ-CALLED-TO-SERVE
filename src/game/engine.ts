@@ -2309,13 +2309,14 @@ export class CalledToServeEngine {
       [px - fwdX * 2.4, pz - fwdZ * 2.4, pyaw],
     ];
 
+    const py = this.player?.y;
     for (const [bx, bz, byaw] of candidates) {
       const bFwdX = Math.sin(byaw);
       const bFwdZ = Math.cos(byaw);
       const blocked =
-        isPointBlocked(bx, bz, BIKE_COLLISION_RADIUS + 0.14, world) ||
-        isPointBlocked(bx + bFwdX * 0.46, bz + bFwdZ * 0.46, 0.3, world) ||
-        isPointBlocked(bx - bFwdX * 0.46, bz - bFwdZ * 0.46, 0.3, world);
+        isPointBlocked(bx, bz, BIKE_COLLISION_RADIUS + 0.14, world, py) ||
+        isPointBlocked(bx + bFwdX * 0.46, bz + bFwdZ * 0.46, 0.3, world, py) ||
+        isPointBlocked(bx - bFwdX * 0.46, bz - bFwdZ * 0.46, 0.3, world, py);
       if (
         !blocked &&
         Math.hypot(bx - px, bz - pz) >= 1.2 &&

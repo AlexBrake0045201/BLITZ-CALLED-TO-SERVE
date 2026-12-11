@@ -897,8 +897,10 @@ export class BicycleActor {
     const rZ = this.z + Math.cos(this.yaw) * BIKE_REAR_AXLE_Z;
     const fX = this.x + Math.sin(this.yaw) * BIKE_FRONT_AXLE_Z;
     const fZ = this.z + Math.cos(this.yaw) * BIKE_FRONT_AXLE_Z;
-    const rearY = world.groundHeightAt(rX, rZ);
-    const frontY = world.groundHeightAt(fX, fZ);
+    const baseRY = world.groundHeightAt(rX, rZ);
+    const baseFY = world.groundHeightAt(fX, fZ);
+    const rearY = sampleSteppableGroundY(rX, rZ, Math.max(this.y, baseRY), world);
+    const frontY = sampleSteppableGroundY(fX, fZ, Math.max(this.y, baseFY), world);
     this.y = (rearY + frontY) * 0.5;
     this.rearGroundDeltaY = rearY - this.y;
     this.frontGroundDeltaY = frontY - this.y;
@@ -1198,7 +1200,7 @@ export class BicycleActor {
     for (const [ox, oz] of offsets) {
       const cx = this.x + ox;
       const cz = this.z + oz;
-      if (!isPointBlocked(cx, cz, 0.42, world)) {
+      if (!isPointBlocked(cx, cz, 0.42, world, this.y)) {
         return { x: cx, z: cz, yaw: this.yaw };
       }
     }

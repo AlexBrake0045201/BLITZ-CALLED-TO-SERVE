@@ -821,9 +821,14 @@ function stampBoxBlocked(
       const lz = dx * sinY + dz * cosY;
       if (lx >= x0 - 0.12 && lx <= x1 + 0.12 && lz >= z0 - 0.12 && lz <= z1 + 0.12) {
         const cid = gz * grid.cols + gx;
+        const baseY = grid.groundY[cid] > -100 ? grid.groundY[cid] : 0.25;
+        if (heightTop - baseY <= 0.35 || heightTop <= 0.35) continue;
         grid.blocked[cid] = 1;
         if (heightTop > grid.maxHeight[cid]) {
           grid.maxHeight[cid] = heightTop;
+        }
+        if (grid.obstacleTopY && heightTop > grid.obstacleTopY[cid]) {
+          grid.obstacleTopY[cid] = heightTop;
         }
       }
     }
@@ -1174,6 +1179,9 @@ export function buildNeighborhoodDetachedHouses(
             const cid = gz * spatialGrid.cols + gx;
             spatialGrid.blocked[cid] = spatialGrid.preservedBlocked[cid];
             spatialGrid.maxHeight[cid] = spatialGrid.preservedMaxHeight[cid];
+            if (spatialGrid.obstacleTopY && spatialGrid.preservedBlocked[cid] === 0) {
+              spatialGrid.obstacleTopY[cid] = -999;
+            }
           }
         }
       }

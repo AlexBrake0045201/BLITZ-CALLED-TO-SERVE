@@ -45,8 +45,13 @@ function stampBlockedBox(
   for (let r = r0; r <= r1; r++) {
     for (let c = c0; c <= c1; c++) {
       const idx = r * grid.cols + c;
+      const baseY = grid.groundY[idx] > -100 ? grid.groundY[idx] : 0.25;
+      if (maxY - baseY <= 0.35 || maxY <= 0.35) continue;
       grid.blocked[idx] = 1;
       grid.maxHeight[idx] = Math.max(grid.maxHeight[idx], maxY);
+      if (grid.obstacleTopY && maxY > grid.obstacleTopY[idx]) {
+        grid.obstacleTopY[idx] = maxY;
+      }
     }
   }
 }
@@ -67,6 +72,8 @@ function clearBlockedBox(
     for (let c = c0; c <= c1; c++) {
       const idx = r * grid.cols + c;
       grid.blocked[idx] = 0;
+      grid.maxHeight[idx] = grid.groundY[idx];
+      if (grid.obstacleTopY) grid.obstacleTopY[idx] = -999;
     }
   }
 }

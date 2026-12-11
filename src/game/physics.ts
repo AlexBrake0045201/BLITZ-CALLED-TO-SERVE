@@ -5,6 +5,7 @@ import { WorldColliders } from './types';
 export const ACTOR_RADIUS = 0.34;
 export const GRAVITY = 18.0;
 export const STEP_UP_HEIGHT = 0.35;
+export const STEP_UP_CLEARANCE = 0.28;
 export const JUMP_VELOCITY = 5.1;
 
 function isCellLowStepObstacle(
@@ -14,8 +15,11 @@ function isCellLowStepObstacle(
 ): boolean {
   if (actorY === undefined) return false;
   if (grid.carGrid?.[cid]) return false;
-  const topY = grid.obstacleTopY ? grid.obstacleTopY[cid] : grid.maxHeight[cid];
-  return topY > -100 && topY <= actorY + STEP_UP_HEIGHT;
+  const topY =
+    grid.obstacleTopY && grid.obstacleTopY[cid] > -100
+      ? grid.obstacleTopY[cid]
+      : grid.maxHeight[cid];
+  return topY > -100 && actorY >= topY - STEP_UP_CLEARANCE;
 }
 
 export function isPointBlocked(
@@ -65,14 +69,14 @@ export function isPointBlocked(
 
   for (let i = 0; i < world.aabbs.length; i++) {
     const b = world.aabbs[i];
-    if (actorY !== undefined && b.maxY <= actorY + STEP_UP_HEIGHT) continue;
+    if (actorY !== undefined && actorY >= b.maxY - STEP_UP_CLEARANCE) continue;
     if (x >= b.minX - pad && x <= b.maxX + pad && z >= b.minZ - pad && z <= b.maxZ + pad) {
       return true;
     }
   }
   for (let i = 0; i < world.circles.length; i++) {
     const c = world.circles[i];
-    if (actorY !== undefined && c.maxY <= actorY + STEP_UP_HEIGHT) continue;
+    if (actorY !== undefined && actorY >= c.maxY - STEP_UP_CLEARANCE) continue;
     const r = c.radius + pad;
     const dx = x - c.x;
     const dz = z - c.z;
@@ -162,7 +166,7 @@ export function resolveHorizontalCollisions(
   for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < world.aabbs.length; i++) {
       const box = world.aabbs[i];
-      if (actorY !== undefined && box.maxY <= actorY + STEP_UP_HEIGHT) continue;
+      if (actorY !== undefined && actorY >= box.maxY - STEP_UP_CLEARANCE) continue;
 
       const closestX = Math.max(box.minX, Math.min(px, box.maxX));
       const closestZ = Math.max(box.minZ, Math.min(pz, box.maxZ));
@@ -192,7 +196,7 @@ export function resolveHorizontalCollisions(
 
     for (let i = 0; i < world.circles.length; i++) {
       const c = world.circles[i];
-      if (actorY !== undefined && c.maxY <= actorY + STEP_UP_HEIGHT) continue;
+      if (actorY !== undefined && actorY >= c.maxY - STEP_UP_CLEARANCE) continue;
       const minD = radius + c.radius;
       const dx = px - c.x;
       const dz = pz - c.z;
@@ -213,7 +217,7 @@ export function resolveHorizontalCollisions(
 }
 
 /**
- * Samples the terrain height including any low steppable ledge/curb/planter <= actorY + STEP_UP_HEIGHT.
+ * Samples the terrain height including any steppable ledge/curb/planter where actorY >= maxY - STEP_UP_CLEARANCE.
  */
 export function sampleSteppableGroundY(
   x: number,
@@ -223,20 +227,33 @@ export function sampleSteppableGroundY(
 ): number {
   let gy = world.groundHeightAt(x, z);
   const grid = world.spatialGrid;
-  if (grid?.obstacleTopY) {
+  if (grid) {
     const gx = Math.max(0, Math.min(grid.cols - 1, Math.floor((x - grid.minX) / grid.cellSize)));
     const gz = Math.max(0, Math.min(grid.rows - 1, Math.floor((z - grid.minZ) / grid.cellSize)));
     const cid = gz * grid.cols + gx;
     if (!grid.carGrid?.[cid]) {
-      const topY = grid.obstacleTopY[cid];
-      if (topY > gy && topY <= actorY + STEP_UP_HEIGHT) {
+      const topY =
+        grid.obstacleTopY && grid.obstacleTopY[cid] > -100
+          ? grid.obstacleTopY[cid]
+          : grid.blocked[cid]
+            ? grid.maxHeight[cid]
+            : -999;
+      if (topY > gy && actorY >= topY - STEP_UP_CLEARANCE) {
         gy = topY;
       }
     }
-  } else if (world.aabbs.length > 0) {
+  }
+  if (world.aabbs.length > 0) {
     for (let i = 0; i < world.aabbs.length; i++) {
       const b = world.aabbs[i];
-      if (b.maxY > gy && b.maxY <= actorY + STEP_UP_HEIGHT && x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ) {
+      if (
+        b.maxY > gy &&
+        actorY >= b.maxY - STEP_UP_CLEARANCE &&
+        x >= b.minX &&
+        x <= b.maxX &&
+        z >= b.minZ &&
+        z <= b.maxZ
+      ) {
         gy = b.maxY;
       }
     }

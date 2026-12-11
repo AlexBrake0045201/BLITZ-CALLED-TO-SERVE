@@ -283,6 +283,13 @@ function stampBlockedBox(
   for (let gz = gz0; gz <= gz1; gz++) {
     for (let gx = gx0; gx <= gx1; gx++) {
       const cid = gz * grid.cols + gx;
+      const baseY = grid.groundY[cid] > -100 ? grid.groundY[cid] : 0.25;
+      if (height - baseY <= 0.35 || height <= 0.35) {
+        if (grid.obstacleTopY && height > baseY && height > grid.obstacleTopY[cid]) {
+          grid.obstacleTopY[cid] = height;
+        }
+        continue;
+      }
       grid.blocked[cid] = 1;
       if (height > grid.maxHeight[cid]) grid.maxHeight[cid] = height;
       if (grid.obstacleTopY && height > grid.obstacleTopY[cid]) grid.obstacleTopY[cid] = height;
@@ -307,6 +314,7 @@ function clearBlockedBox(
       const cid = gz * grid.cols + gx;
       grid.blocked[cid] = 0;
       grid.maxHeight[cid] = grid.groundY[cid];
+      if (grid.obstacleTopY) grid.obstacleTopY[cid] = -999;
     }
   }
 }
@@ -333,6 +341,13 @@ function stampBlockedCircle(
       const dz = cellZ - cz;
       if (dx * dx + dz * dz <= rSq) {
         const cid = gz * grid.cols + gx;
+        const baseY = grid.groundY[cid] > -100 ? grid.groundY[cid] : 0.25;
+        if (height - baseY <= 0.35 || height <= 0.35) {
+          if (grid.obstacleTopY && height > baseY && height > grid.obstacleTopY[cid]) {
+            grid.obstacleTopY[cid] = height;
+          }
+          continue;
+        }
         grid.blocked[cid] = 1;
         if (blocksCamera && height > grid.maxHeight[cid]) grid.maxHeight[cid] = height;
         if (grid.obstacleTopY && height > grid.obstacleTopY[cid]) grid.obstacleTopY[cid] = height;
