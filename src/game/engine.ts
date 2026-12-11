@@ -75,8 +75,6 @@ import { buildNeighborhoodChapel } from './chapelLandmark';
 import { createInteriorScenes, InteriorSceneState } from './interiorScenes';
 import { buildUrbanEnhancements, UrbanEnhancementsHandle } from './urbanLife';
 import { buildNeighborhoodVegetation, VegetationSystemHandle } from './vegetation';
-import { getCachedContactShadowMaterial } from './materials/pbrCache';
-import { detectIsMobile } from '../hooks/useIsMobile';
 
 export type PlatformMode = 'pc' | 'mobile';
 export type InteractionKind = 'bike' | 'house' | 'companion' | 'pedestrian' | 'chapel' | 'chair' | null;
@@ -277,7 +275,7 @@ export class CalledToServeEngine {
   private nearPedestrianName: string | null = null;
   private doorTargets: DoorTarget[] = [];
   private titleActive = true;
-  public readonly isMobileLite: boolean;
+  public readonly isMobileLite = false;
   private platformMode: PlatformMode = 'pc';
   private touchMoveX = 0;
   private touchMoveY = 0;
@@ -392,6 +390,8 @@ export class CalledToServeEngine {
   private isMovingDuringPrayer = false;
   private prevPrayerPlayerX = 0;
   private prevPrayerPlayerZ = 0;
+  private prayerSpiritBuffer = 0;
+  private prayerUiThrottle = 0;
   private lastEmittedPrayerUi: PrayerUiState = {
     isPraying: false,
     prayerProgress: 0,
@@ -457,19 +457,19 @@ export class CalledToServeEngine {
   constructor(
     container: HTMLElement,
     callbacks: EngineCallbacks,
-    isMobileLite: boolean = detectIsMobile()
+    _isMobileHint = false
   ) {
+    void _isMobileHint;
     this.container = container;
     this.callbacks = callbacks;
-    this.isMobileLite = isMobileLite;
-    this.platformMode = this.isMobileLite || this.thermalGuard.isMobileDevice ? 'mobile' : 'pc';
+    this.platformMode = this.thermalGuard.isMobileDevice ? 'mobile' : 'pc';
     this.thermalGuard.setPlatformMode(this.platformMode);
   }
 
   public async start(): Promise<void> {
     this.disposed = false;
     this.contextLost = false;
-    this.isSoftwareGl = this.isMobileLite ? false : detectSoftwareGl();
+    this.isSoftwareGl = detectSoftwareGl();
     this.thermalGuard.setSoftwareGl(this.isSoftwareGl);
 
     const width = this.container.clientWidth || window.innerWidth;
@@ -480,15 +480,11 @@ export class CalledToServeEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.88;
-    this.renderer.setPixelRatio(
-      this.isMobileLite ? 1 : this.thermalGuard.getTargetPixelRatio(this.platformMode)
-    );
+    this.renderer.setPixelRatio(this.thermalGuard.getTargetPixelRatio(this.platformMode));
     this.renderer.setSize(width, height);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobileLite;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     if (this.renderer.shadowMap.enabled) {
-      this.renderer.shadowMap.type = this.thermalGuard.isMobileDevice
-        ? THREE.PCFShadowMap
-        : THREE.PCFSoftShadowMap;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     }
 
     const canvas = this.renderer.domElement;
@@ -497,58 +493,44 @@ export class CalledToServeEngine {
     canvas.style.height = '100%';
     this.container.appendChild(canvas);
 
-    // Scene & Fog (Desktop uses full 980m aerial FogExp2; Mobile Lite uses far=80 linear Fog)
+    // Scene & Fog (Unified full 980m aerial FogExp2 for Desktop & Mobile)
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(HORIZON_FOG_HEX);
-    this.scene.fog = this.isMobileLite
-      ? new THREE.Fog(HORIZON_FOG_HEX, 28, 76)
-      : new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
+    this.scene.fog = new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.15, this.isMobileLite ? 80 : 980);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.15, 980);
 
-    // Pre-baked IBL Reflection Maps (Desktop only — skipped on Mobile Lite to prevent ReadPixels GPU stalls)
-    const dayEnvSet = this.isMobileLite
-      ? null
-      : buildDayCycleEnvironmentSet(
-          this.renderer,
-          this.resourceTracker,
-          this.thermalGuard.isMobileDevice
-        );
-    this.scene.environment = dayEnvSet ? dayEnvSet.morning.texture : null;
-    this.scene.environmentIntensity = dayEnvSet ? 0.65 : 0;
+    // Pre-baked IBL Reflection Maps (Unified across Desktop & Mobile)
+    const dayEnvSet = buildDayCycleEnvironmentSet(
+      this.renderer,
+      this.resourceTracker,
+      false
+    );
+    this.scene.environment = dayEnvSet.morning.texture;
+    this.scene.environmentIntensity = 0.65;
 
-    // Procedural Full-Day Sky Dome (Desktop only)
-    if (!this.isMobileLite) {
-      this.atmosphericSky = createAtmosphericSky(SUN_DIRECTION);
-      this.scene.add(this.atmosphericSky.mesh);
-      this.resourceTracker.trackCleanup(() => this.atmosphericSky?.dispose());
-    } else {
-      this.atmosphericSky = null;
-    }
+    // Procedural Full-Day Sky Dome
+    this.atmosphericSky = createAtmosphericSky(SUN_DIRECTION);
+    this.scene.add(this.atmosphericSky.mesh);
+    this.resourceTracker.trackCleanup(() => this.atmosphericSky?.dispose());
 
-    // Floating Golden Hour dust/pollen motes (Desktop only)
-    const dustCount = this.isMobileLite || this.isSoftwareGl ? 0 : 220;
+    // Floating Golden Hour dust/pollen motes
+    const dustCount = this.isSoftwareGl ? 0 : 220;
     this.dustMotes = createDustMotesSystem(dustCount, this.resourceTracker);
     if (this.dustMotes) {
       this.scene.add(this.dustMotes.points);
     }
 
-    // Lighting: Mobile Lite uses single AmbientLight + shadowless DirectionalLight; Desktop keeps full Hemisphere + Sun + SkyFill
-    if (this.isMobileLite) {
-      this.ambientLight = new THREE.AmbientLight(0xdcd6ca, 0.78);
-      this.scene.add(this.ambientLight);
-      this.hemiLight = null;
-    } else {
-      this.ambientLight = null;
-      this.hemiLight = new THREE.HemisphereLight(0x7695b8, 0x3b2f23, 0.44);
-      this.scene.add(this.hemiLight);
-    }
+    // Lighting: Full Hemisphere + Sun + SkyFill
+    this.ambientLight = null;
+    this.hemiLight = new THREE.HemisphereLight(0x7695b8, 0x3b2f23, 0.44);
+    this.scene.add(this.hemiLight);
 
     const shadowHalf = 16;
     const initialShadowRes = this.thermalGuard.getShadowMapResolution(this.platformMode);
-    this.sunLight = new THREE.DirectionalLight(0xffe4bd, this.isMobileLite ? 1.85 : 2.55);
+    this.sunLight = new THREE.DirectionalLight(0xffe4bd, 2.55);
     this.sunLight.position.copy(SUN_DIRECTION).multiplyScalar(78);
-    this.sunLight.castShadow = !this.isSoftwareGl && !this.isMobileLite;
+    this.sunLight.castShadow = !this.isSoftwareGl;
     if (this.sunLight.castShadow) {
       this.sunLight.shadow.mapSize.set(initialShadowRes, initialShadowRes);
       this.sunLight.shadow.camera.near = 2;
@@ -564,16 +546,12 @@ export class CalledToServeEngine {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    if (!this.isMobileLite) {
-      this.skyFillLight = new THREE.DirectionalLight(0x7a9ec7, 0.14);
-      this.skyFillLight.position.set(-SUN_DIRECTION.x * 38, 22, -SUN_DIRECTION.z * 38);
-      this.scene.add(this.skyFillLight);
-    } else {
-      this.skyFillLight = null;
-    }
+    this.skyFillLight = new THREE.DirectionalLight(0x7a9ec7, 0.14);
+    this.skyFillLight.position.set(-SUN_DIRECTION.x * 38, 22, -SUN_DIRECTION.z * 38);
+    this.scene.add(this.skyFillLight);
 
-    // Single-Pass Cinematic Post-Processing (desktop GPU path only; skipped on Mobile Lite)
-    if (!this.isSoftwareGl && !this.isMobileLite && !this.thermalGuard.isMobileDevice) {
+    // Single-Pass Cinematic Post-Processing (Desktop & Mobile GPU path)
+    if (!this.isSoftwareGl) {
       const pr = this.renderer.getPixelRatio();
       const composer = new EffectComposer(this.renderer);
       composer.setPixelRatio(pr);
@@ -610,7 +588,7 @@ export class CalledToServeEngine {
       envSet: dayEnvSet,
       cineGradePass: this.cineGradePass,
       tracker: this.resourceTracker,
-      isMobile: this.isMobileLite || this.platformMode === 'mobile',
+      isMobile: false,
     });
 
     // Load External São Paulo Neighborhood GLB Directly via GLTFLoader
@@ -630,8 +608,7 @@ export class CalledToServeEngine {
           this.callbacks.onLoadProgress(Math.round(pct * 0.65));
         },
         this.resourceTracker,
-        pbrTexSize,
-        this.isMobileLite
+        pbrTexSize
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -652,54 +629,13 @@ export class CalledToServeEngine {
     this.outdoorRoot.add(loadedMap.group);
     this.resourceTracker.trackCleanup(() => loadedMap.dispose());
 
-    // 3-Layer False Infinity Vista Ring (Desktop only — Mobile Lite fogs cleanly at far=80)
-    if (!this.isMobileLite) {
-      this.vistaRing = createVistaRing(this.resourceTracker, maxAniso);
-      this.outdoorRoot.add(this.vistaRing.group);
-      this.resourceTracker.trackCleanup(() => this.vistaRing?.dispose());
-    } else {
-      this.vistaRing = null;
-    }
+    // 3-Layer False Infinity Vista Ring
+    this.vistaRing = createVistaRing(this.resourceTracker, maxAniso);
+    this.outdoorRoot.add(this.vistaRing.group);
+    this.resourceTracker.trackCleanup(() => this.vistaRing?.dispose());
 
-    // Single InstancedMesh multiplicative contact shadows under parked neighborhood cars
-    if (loadedMap.parkedCarShadows.length > 0) {
-      const carShadowGeo = this.resourceTracker.getOrCreateGeometry('engine:unit-quad-xz', () => {
-        const g = new THREE.PlaneGeometry(1, 1);
-        g.rotateX(-Math.PI / 2);
-        return g;
-      });
-      const carShadowMat = getCachedContactShadowMaterial(
-        this.resourceTracker,
-        'shadow:parked-car',
-        0.62,
-        0x161b24
-      );
-      const carShadowInst = new THREE.InstancedMesh(
-        carShadowGeo,
-        carShadowMat,
-        loadedMap.parkedCarShadows.length
-      );
-      carShadowInst.name = 'parked-car-contact-shadows';
-      carShadowInst.castShadow = false;
-      carShadowInst.receiveShadow = false;
-      carShadowInst.frustumCulled = false;
-
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < loadedMap.parkedCarShadows.length; i++) {
-        const slot = loadedMap.parkedCarShadows[i];
-        dummy.position.set(slot.x, slot.y + 0.015, slot.z);
-        dummy.rotation.set(0, slot.yaw, 0);
-        dummy.scale.set(slot.width, 1, slot.length);
-        dummy.updateMatrix();
-        carShadowInst.setMatrixAt(i, dummy.matrix);
-      }
-      carShadowInst.instanceMatrix.needsUpdate = true;
-      this.outdoorRoot.add(carShadowInst);
-      this.resourceTracker.trackObject(carShadowInst);
-    }
-
-    const allowShadows = !this.isSoftwareGl && !this.isMobileLite;
-    const worldCastShadows = false;
+    // Only the 2 Elders and 2 bicycles cast directional shadows; world, houses, vegetation, traffic & NPCs do not
+    const allowShadows = false;
 
     // Build instanced organic Brazilian trees & safe lawn shrubs on extracted GLB anchors
     this.vegetation = buildNeighborhoodVegetation({
@@ -709,9 +645,9 @@ export class CalledToServeEngine {
       playerSpawn: loadedMap.playerSpawn,
       companionSpawn: loadedMap.companionSpawn,
       maxAnisotropy: maxAniso,
-      castShadows: worldCastShadows,
+      castShadows: allowShadows,
       resourceTracker: this.resourceTracker,
-      mobileLite: this.isMobileLite,
+      mobileLite: false,
     });
     this.outdoorRoot.add(this.vegetation.group);
     this.resourceTracker.trackCleanup(() => this.vegetation?.dispose());
@@ -719,9 +655,9 @@ export class CalledToServeEngine {
     // Casa-Piloto do Plot_3 (Casa 1) em estilo residencial brasileiro contemporâneo
     const pilotHouse = buildPlot3PilotHouse(
       maxAniso,
-      worldCastShadows,
+      allowShadows,
       this.resourceTracker,
-      this.isMobileLite
+      false
     );
     this.outdoorRoot.add(pilotHouse.group);
     this.resourceTracker.trackCleanup(() => pilotHouse.dispose());
@@ -730,10 +666,10 @@ export class CalledToServeEngine {
     const neighborhoodHouses = buildNeighborhoodDetachedHouses(
       loadedMap.detachedHouseSlots,
       maxAniso,
-      worldCastShadows,
+      allowShadows,
       loadedMap.colliders.spatialGrid,
       this.resourceTracker,
-      this.isMobileLite
+      false
     );
     this.outdoorRoot.add(neighborhoodHouses.group);
     this.resourceTracker.trackCleanup(() => neighborhoodHouses.dispose());
@@ -742,9 +678,9 @@ export class CalledToServeEngine {
     const chapel = buildNeighborhoodChapel({
       colliders: loadedMap.colliders,
       detachedHouseSlots: loadedMap.detachedHouseSlots,
-      castShadows: worldCastShadows,
+      castShadows: allowShadows,
       resourceTracker: this.resourceTracker,
-      mobileLite: this.isMobileLite,
+      mobileLite: false,
     });
     this.outdoorRoot.add(chapel.group);
     this.resourceTracker.trackCleanup(() => chapel.dispose());
@@ -759,9 +695,9 @@ export class CalledToServeEngine {
       playerSpawn: loadedMap.playerSpawn,
       companionSpawn: loadedMap.companionSpawn,
       maxAnisotropy: maxAniso,
-      castShadows: worldCastShadows,
+      castShadows: allowShadows,
       resourceTracker: this.resourceTracker,
-      mobileLite: this.isMobileLite,
+      mobileLite: false,
     });
     this.outdoorRoot.add(this.urbanEnhancements.group);
     this.resourceTracker.trackCleanup(() => this.urbanEnhancements?.dispose());
@@ -811,18 +747,12 @@ export class CalledToServeEngine {
       this.gpsGuide = null;
     });
 
-    loadedMap.group.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        obj.castShadow = false;
-      }
-    });
-
-    // Living Neighborhood: calm instanced street traffic & day-active residents (capped on Mobile Lite)
+    // Living Neighborhood: calm instanced street traffic & day-active residents
     this.trafficSystem = new TrafficSystem(
       loadedMap.colliders,
       this.resourceTracker,
+      allowShadows,
       false,
-      this.isMobileLite,
       loadedMap.parkedCarShadows
     );
     this.outdoorRoot.add(this.trafficSystem.group);
@@ -831,8 +761,8 @@ export class CalledToServeEngine {
       loadedMap.colliders,
       this.doorTargets,
       this.resourceTracker,
-      false,
-      this.isMobileLite
+      allowShadows,
+      false
     );
     this.outdoorRoot.add(this.residentsSystem.group);
 
@@ -852,7 +782,7 @@ export class CalledToServeEngine {
     }
     if (this.disposed) return;
 
-    this.interiorScenes = createInteriorScenes(assets, this.isMobileLite);
+    this.interiorScenes = createInteriorScenes(assets, false);
     this.scene.add(this.interiorScenes.group);
 
     // Spawn Player Missionary (Élder Oliveira) & Companion (Élder Santos) at validated clear terrain coords
@@ -869,7 +799,6 @@ export class CalledToServeEngine {
         initialX: playerSpawn.x,
         initialZ: playerSpawn.z,
         initialYaw: playerSpawn.yaw,
-        mobileLite: this.isMobileLite,
         onFootstep: (isRunning, foot, wx, wz) => {
           if (!this.worldColliders) return;
           const surface = this.sceneMode === 'outdoor' ? this.getSurfaceAt(wx, wz) : 'sidewalk';
@@ -895,7 +824,6 @@ export class CalledToServeEngine {
         initialZ: companionSpawn.z,
         initialYaw: companionSpawn.yaw,
         useIdleVariation: true,
-        mobileLite: this.isMobileLite,
         onFootstep: (isRunning, foot, wx, wz) => {
           if (!this.worldColliders) return;
           const surface = this.sceneMode === 'outdoor' ? this.getSurfaceAt(wx, wz) : 'sidewalk';
@@ -926,7 +854,7 @@ export class CalledToServeEngine {
       contactShadowTex,
       maxAniso,
       this.resourceTracker,
-      this.isMobileLite
+      false
     );
     this.bicycle.snapToGround(this.worldColliders);
     this.outdoorRoot.add(this.bicycle.root);
@@ -946,7 +874,7 @@ export class CalledToServeEngine {
       contactShadowTex,
       maxAniso,
       this.resourceTracker,
-      this.isMobileLite,
+      false,
       0x5a1e2e
     );
     this.companionBicycle.snapToGround(this.worldColliders);
@@ -959,7 +887,7 @@ export class CalledToServeEngine {
       this.resourceTracker,
       maxAniso,
       allowShadows,
-      this.isMobileLite
+      false
     );
     this.outdoorRoot.add(this.pedestrianSystem.group);
 
@@ -989,7 +917,7 @@ export class CalledToServeEngine {
       0
     );
 
-    if (!this.isSoftwareGl && !this.isMobileLite && !this.thermalGuard.isMobileDevice) {
+    if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -1124,7 +1052,7 @@ export class CalledToServeEngine {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    const pr = this.isMobileLite ? 1 : this.getTargetPixelRatio(mode);
+    const pr = this.getTargetPixelRatio(mode);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
 
@@ -1134,17 +1062,17 @@ export class CalledToServeEngine {
     }
     if (this.cineGradePass) {
       this.cineGradePass.setPixelSize(w, h, pr);
-      this.cineGradePass.uniforms.uBloomIntensity.value = mode === 'mobile' ? 0.18 : 0.24;
+      this.cineGradePass.uniforms.uBloomIntensity.value = 0.24;
     }
 
-    if (this.sunLight && !this.isSoftwareGl && !this.isMobileLite) {
+    if (this.sunLight && !this.isSoftwareGl) {
       const targetShadowRes = this.thermalGuard.getShadowMapResolution(mode);
       if (this.sunLight.shadow.mapSize.x !== targetShadowRes) {
         this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
         this.sunLight.shadow.map?.dispose();
         this.sunLight.shadow.map = null;
       }
-      this.sunLight.shadow.radius = mode === 'mobile' ? 1.6 : 2.4;
+      this.sunLight.shadow.radius = 2.4;
     }
   }
 
@@ -1369,6 +1297,8 @@ export class CalledToServeEngine {
     this.audio.playMentalPrayerSound();
     this.isPraying = true;
     this.prayerElapsed = 0;
+    this.prayerSpiritBuffer = 0;
+    this.prayerUiThrottle = 0;
     this.isMovingDuringPrayer = false;
     this.prevPrayerPlayerX = this.player.x;
     this.prevPrayerPlayerZ = this.player.z;
@@ -1378,6 +1308,9 @@ export class CalledToServeEngine {
 
   private updateMentalPrayer(dt: number, activeGameplay: boolean): void {
     if (!this.player) return;
+
+    let forceUiEmit = false;
+    let shouldEmitUi = false;
 
     if (activeGameplay) {
       if (this.isPraying) {
@@ -1399,21 +1332,52 @@ export class CalledToServeEngine {
 
         // +12% over 4s when moving (3%/s), +6% over 4s when stationary (1.5%/s)
         const ratePerSec = isMoving ? 3.0 : 1.5;
-        adjustSpiritLevel(ratePerSec * stepDt);
+        this.prayerSpiritBuffer += ratePerSec * stepDt;
+        this.prayerUiThrottle += dt;
 
         if (this.prayerElapsed >= CalledToServeEngine.MENTAL_PRAYER_DURATION - 1e-4) {
+          if (this.prayerSpiritBuffer > 0) {
+            adjustSpiritLevel(this.prayerSpiritBuffer);
+            this.prayerSpiritBuffer = 0;
+          }
           this.isPraying = false;
           this.prayerElapsed = 0;
           this.isMovingDuringPrayer = false;
           this.prayerCooldown = CalledToServeEngine.MENTAL_PRAYER_COOLDOWN;
+          this.prayerUiThrottle = 0;
+          shouldEmitUi = true;
+          forceUiEmit = true;
+        } else if (this.prayerUiThrottle >= 0.25) {
+          this.prayerUiThrottle = 0;
+          if (this.prayerSpiritBuffer > 0) {
+            adjustSpiritLevel(this.prayerSpiritBuffer);
+            this.prayerSpiritBuffer = 0;
+          }
+          shouldEmitUi = true;
         }
       } else if (this.prayerCooldown > 0) {
+        if (this.prayerSpiritBuffer > 0) {
+          adjustSpiritLevel(this.prayerSpiritBuffer);
+          this.prayerSpiritBuffer = 0;
+        }
         this.prayerCooldown = Math.max(0, this.prayerCooldown - dt);
+        this.prayerUiThrottle += dt;
+        if (this.prayerCooldown === 0 || this.prayerUiThrottle >= 0.25) {
+          this.prayerUiThrottle = 0;
+          shouldEmitUi = true;
+          forceUiEmit = this.prayerCooldown === 0;
+        }
       }
+    } else if (this.prayerSpiritBuffer > 0) {
+      adjustSpiritLevel(this.prayerSpiritBuffer);
+      this.prayerSpiritBuffer = 0;
+      shouldEmitUi = true;
     }
 
     this.player.updatePrayerAura(dt, this.isPraying && !this.titleActive);
-    this.emitPrayerUiIfNeeded(false);
+    if (shouldEmitUi) {
+      this.emitPrayerUiIfNeeded(forceUiEmit);
+    }
   }
 
   private emitPrayerUiIfNeeded(force: boolean): void {
@@ -1579,11 +1543,12 @@ export class CalledToServeEngine {
   private applyIndoorLighting(): void {
     this.scene.background = new THREE.Color(0x282623);
     this.scene.fog = null;
+    this.sunLight.castShadow = false;
     this.sunLight.position.set(-4.2, 5.2, 2.4);
     this.sunLight.target.position.set(0, 0.8, -0.5);
     this.sunLight.target.updateMatrixWorld();
     this.sunLight.color.setHex(0xfff1dc);
-    this.sunLight.intensity = this.isMobileLite ? 1.35 : 1.45;
+    this.sunLight.intensity = 1.45;
     if (this.ambientLight) {
       this.ambientLight.color.setHex(0xeee7da);
       this.ambientLight.intensity = 1.05;
@@ -1794,13 +1759,12 @@ export class CalledToServeEngine {
 
       this.interiorScenes.setMode('outdoor');
       this.outdoorRoot.visible = true;
+      this.sunLight.castShadow = !this.isSoftwareGl;
       if (this.atmosphericSky) this.atmosphericSky.mesh.visible = true;
       if (this.dustMotes) this.dustMotes.points.visible = true;
 
       this.scene.background = new THREE.Color(HORIZON_FOG_HEX);
-      this.scene.fog = this.isMobileLite
-        ? new THREE.Fog(HORIZON_FOG_HEX, 28, 76)
-        : new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
+      this.scene.fog = new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
 
       if (this.savedOutdoorPose) {
         const s = this.savedOutdoorPose;
@@ -1858,12 +1822,11 @@ export class CalledToServeEngine {
       this.sceneMode = 'outdoor';
       this.interiorScenes.setMode('outdoor');
       this.outdoorRoot.visible = true;
+      this.sunLight.castShadow = !this.isSoftwareGl;
       if (this.atmosphericSky) this.atmosphericSky.mesh.visible = true;
       if (this.dustMotes) this.dustMotes.points.visible = true;
       this.scene.background = new THREE.Color(HORIZON_FOG_HEX);
-      this.scene.fog = this.isMobileLite
-        ? new THREE.Fog(HORIZON_FOG_HEX, 28, 76)
-        : new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
+      this.scene.fog = new THREE.FogExp2(HORIZON_FOG_HEX, this.baseFogDensity);
       this.callbacks.onSceneModeChange?.('outdoor');
     }
 
@@ -3392,7 +3355,10 @@ export class CalledToServeEngine {
       this.playerLookTarget,
       world,
       turnIntentYaw,
-      hasKeyboardMove || hasTouchMove
+      hasKeyboardMove || hasTouchMove,
+      undefined,
+      this.camera.position.x,
+      this.camera.position.z
     );
     player.syncTransform();
 
@@ -3479,7 +3445,19 @@ export class CalledToServeEngine {
     player.cyclingTargets = this.cyclingTargets;
     const absSpeed = Math.abs(bike.speed);
     const isSprinting = input.sprint && absSpeed > 8.6;
-    player.updateAnimation(dt, absSpeed, isSprinting, this.elapsedTime);
+    player.updateAnimation(
+      dt,
+      absSpeed,
+      isSprinting,
+      this.elapsedTime,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      this.camera.position.x,
+      this.camera.position.z
+    );
 
     // Companion bicycle pair-riding AI (side-by-side / staggered formation + synced bunny hops)
     if (this.companion && this.companionBicycle && this.companionBicycle.isRiding) {
@@ -3610,7 +3588,14 @@ export class CalledToServeEngine {
         dt,
         cAbsSpeed,
         cInput.sprint && cAbsSpeed > 8.6,
-        this.elapsedTime
+        this.elapsedTime,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        this.camera.position.x,
+        this.camera.position.z
       );
     }
 
@@ -3631,10 +3616,7 @@ export class CalledToServeEngine {
   }
 
   private renderSceneFrame(): void {
-    const bypassPostFx =
-      this.isSoftwareGl ||
-      !this.composer ||
-      (this.platformMode === 'mobile' && this.thermalGuard.isEcoModeActive());
+    const bypassPostFx = this.isSoftwareGl || !this.composer;
     if (bypassPostFx) {
       this.renderer.render(this.scene, this.camera);
     } else {
@@ -3675,7 +3657,12 @@ export class CalledToServeEngine {
           false,
           this.elapsedTime,
           this.playerLookTarget,
-          this.worldColliders
+          this.worldColliders,
+          undefined,
+          false,
+          undefined,
+          this.camera.position.x,
+          this.camera.position.z
         );
         this.companion.updateAnimation(
           dt,
@@ -3683,7 +3670,12 @@ export class CalledToServeEngine {
           false,
           this.elapsedTime,
           this.companionLookTarget,
-          this.worldColliders
+          this.worldColliders,
+          undefined,
+          false,
+          undefined,
+          this.camera.position.x,
+          this.camera.position.z
         );
         this.player.syncTransform();
         this.companion.syncTransform();
@@ -3742,7 +3734,9 @@ export class CalledToServeEngine {
           this.player.x,
           this.player.z,
           this.companion.x,
-          this.companion.z
+          this.companion.z,
+          this.camera.position.x,
+          this.camera.position.z
         );
 
         this.cineGradePass?.updateContextualDof(dt, false, false);
@@ -3803,7 +3797,7 @@ export class CalledToServeEngine {
           180
         );
         const shadowHalf = Math.round(
-          THREE.MathUtils.lerp(16, 64, THREE.MathUtils.clamp((telemetry.altitude - 8) / 110, 0, 1))
+          THREE.MathUtils.lerp(32, 115, THREE.MathUtils.clamp((telemetry.altitude - 8) / 110, 0, 1))
         );
         this.updateShadowFrustum(focusX, focusZ, shadowHalf);
         const clockSnap = this.dayCycle?.update(dt, focusX, focusZ, this.inputPaused);
@@ -3878,8 +3872,8 @@ export class CalledToServeEngine {
           if (this.seatedAtLessonChairs) {
             this.playerLookTarget.copy(this.interiorScenes.researcherLookTarget);
             this.companionLookTarget.copy(this.interiorScenes.researcherLookTarget);
-            this.player.updateAnimation(dt, 0, false, this.elapsedTime, this.playerLookTarget, indoorWorld);
-            this.companion.updateAnimation(dt, 0, false, this.elapsedTime, this.companionLookTarget, indoorWorld);
+            this.player.updateAnimation(dt, 0, false, this.elapsedTime, this.playerLookTarget, indoorWorld, undefined, false, undefined, this.camera.position.x, this.camera.position.z);
+            this.companion.updateAnimation(dt, 0, false, this.elapsedTime, this.companionLookTarget, indoorWorld, undefined, false, undefined, this.camera.position.x, this.camera.position.z);
             this.thirdPersonCam.update(this.camera, this.player, indoorWorld, false, dt, false, 0);
           } else {
             if (!freezeControls) {
@@ -3887,7 +3881,7 @@ export class CalledToServeEngine {
             } else {
               this.player.vx = 0;
               this.player.vz = 0;
-              this.player.updateAnimation(dt, 0, false, this.elapsedTime, this.interiorScenes.researcherLookTarget, indoorWorld);
+              this.player.updateAnimation(dt, 0, false, this.elapsedTime, this.interiorScenes.researcherLookTarget, indoorWorld, undefined, false, undefined, this.camera.position.x, this.camera.position.z);
               this.player.syncTransform();
             }
 
@@ -3899,7 +3893,9 @@ export class CalledToServeEngine {
               dt,
               this.elapsedTime,
               this.companionLookTarget,
-              null
+              null,
+              this.camera.position.x,
+              this.camera.position.z
             );
             resolveActorSeparation(this.player, this.companion);
             this.player.syncTransform();
@@ -3918,8 +3914,8 @@ export class CalledToServeEngine {
         } else {
           // baptism_room
           const fontTarget = this.playerLookTarget.set(0.32, 1.32, -1.25);
-          this.player.updateAnimation(dt, 0, false, this.elapsedTime, fontTarget, indoorWorld);
-          this.companion.updateAnimation(dt, 0, false, this.elapsedTime, fontTarget, indoorWorld);
+          this.player.updateAnimation(dt, 0, false, this.elapsedTime, fontTarget, indoorWorld, undefined, false, undefined, this.camera.position.x, this.camera.position.z);
+          this.companion.updateAnimation(dt, 0, false, this.elapsedTime, fontTarget, indoorWorld, undefined, false, undefined, this.camera.position.x, this.camera.position.z);
           this.nearChairsToSit = false;
           this.nearInteractable = null;
           this.thirdPersonCam.update(this.camera, this.player, indoorWorld, false, dt, false, 0);
@@ -4013,7 +4009,10 @@ export class CalledToServeEngine {
               this.playerLookTarget,
               this.worldColliders,
               undefined,
-              activePedPose !== null || this.dialogueFocusActive
+              activePedPose !== null || this.dialogueFocusActive,
+              undefined,
+              this.camera.position.x,
+              this.camera.position.z
             );
             this.player.syncTransform();
           } else {
@@ -4146,7 +4145,9 @@ export class CalledToServeEngine {
             dt,
             this.elapsedTime,
             this.companionLookTarget,
-            activeDialogueCompanionPose
+            activeDialogueCompanionPose,
+            this.camera.position.x,
+            this.camera.position.z
           );
 
           resolveActorSeparation(this.player, this.companion);
@@ -4306,7 +4307,7 @@ export class CalledToServeEngine {
         this.vegetation?.update(this.elapsedTime);
         this.urbanEnhancements?.update(this.elapsedTime);
 
-        // Texel-snapped directional sun shadow frustum (32x32m focused on Elders) + full day-night cycle + living neighborhood
+        // Texel-snapped directional sun shadow frustum + full day-night cycle + living neighborhood
         this.updateShadowFrustum(this.player.x, this.player.z, 16);
         const clockSnap = this.dayCycle?.update(dt, this.player.x, this.player.z, this.inputPaused);
         const nf = clockSnap?.nightFactor ?? 0;
@@ -4323,8 +4324,6 @@ export class CalledToServeEngine {
         }
         this.bicycle?.setHeadlightIntensity(nf);
         this.companionBicycle?.setHeadlightIntensity(nf);
-        const camX = this.camera.position.x;
-        const camZ = this.camera.position.z;
         if (!this.inputPaused) {
           this.trafficSystem?.update(
             dt,
@@ -4335,8 +4334,8 @@ export class CalledToServeEngine {
             this.bicycle?.x ?? 999,
             this.bicycle?.z ?? 999,
             nf,
-            camX,
-            camZ
+            this.camera.position.x,
+            this.camera.position.z
           );
           this.residentsSystem?.update(
             dt,
@@ -4345,7 +4344,9 @@ export class CalledToServeEngine {
             this.player.x,
             this.player.z,
             this.companion.x,
-            this.companion.z
+            this.companion.z,
+            this.camera.position.x,
+            this.camera.position.z
           );
         }
         this.pedestrianSystem?.update(
@@ -4357,7 +4358,9 @@ export class CalledToServeEngine {
           !this.inputPaused && !this.photoModeActive,
           this.bicycle?.x ?? 9999,
           this.bicycle?.z ?? 9999,
-          this.pedestrianVehicleProbe
+          this.pedestrianVehicleProbe,
+          this.camera.position.x,
+          this.camera.position.z
         );
 
         this.cineGradePass?.updateContextualDof(

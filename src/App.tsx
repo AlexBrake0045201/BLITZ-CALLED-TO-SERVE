@@ -448,8 +448,7 @@ export default function App() {
             }
           }
         },
-      },
-      isMobile
+      }
     );
 
     engineRef.current = engine;
@@ -469,7 +468,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [isMobile]);
+  }, []);
 
   const showToast = useCallback((message: string, enableDialogueDof = false) => {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);

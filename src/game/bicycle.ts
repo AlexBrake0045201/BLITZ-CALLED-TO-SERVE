@@ -43,7 +43,8 @@ function createTubeSegment(
   radius: number,
   radialSegments: number,
   mat: THREE.Material,
-  trackG: <T extends THREE.BufferGeometry>(g: T) => T
+  trackG: <T extends THREE.BufferGeometry>(g: T) => T,
+  castShadows = true
 ): THREE.Mesh {
   const dir = new THREE.Vector3().subVectors(b, a);
   const len = dir.length();
@@ -51,8 +52,8 @@ function createTubeSegment(
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  mesh.castShadow = castShadows;
+  mesh.receiveShadow = castShadows;
   return mesh;
 }
 
@@ -62,7 +63,8 @@ function buildWheelAssembly(
   chromeMat: THREE.Material,
   spokeMat: THREE.Material,
   reflectorMat: THREE.Material,
-  trackG: <T extends THREE.BufferGeometry>(g: T) => T
+  trackG: <T extends THREE.BufferGeometry>(g: T) => T,
+  castShadows = true
 ): THREE.Group {
   const wheel = new THREE.Group();
 
@@ -71,15 +73,15 @@ function buildWheelAssembly(
   const tireGeo = trackG(new THREE.TorusGeometry(tireRadius, 0.024, 14, 42));
   tireGeo.rotateY(Math.PI / 2);
   const tire = new THREE.Mesh(tireGeo, tireMat);
-  tire.castShadow = true;
-  tire.receiveShadow = true;
+  tire.castShadow = castShadows;
+  tire.receiveShadow = castShadows;
   wheel.add(tire);
 
   // Double-wall aluminum rim
   const rimGeo = trackG(new THREE.TorusGeometry(tireRadius - 0.022, 0.011, 10, 40));
   rimGeo.rotateY(Math.PI / 2);
   const rim = new THREE.Mesh(rimGeo, rimMat);
-  rim.castShadow = true;
+  rim.castShadow = castShadows;
   wheel.add(rim);
 
   // Hub barrel & axle nuts
@@ -139,7 +141,8 @@ function buildWheelAssembly(
 function buildSaddleMesh(
   leatherMat: THREE.Material,
   chromeMat: THREE.Material,
-  trackG: <T extends THREE.BufferGeometry>(g: T) => T
+  trackG: <T extends THREE.BufferGeometry>(g: T) => T,
+  castShadows = true
 ): THREE.Group {
   const saddle = new THREE.Group();
 
@@ -165,8 +168,8 @@ function buildSaddleMesh(
   cushionGeo.rotateX(Math.PI / 2);
   const cushion = new THREE.Mesh(cushionGeo, leatherMat);
   cushion.position.y = 0.012;
-  cushion.castShadow = true;
-  cushion.receiveShadow = true;
+  cushion.castShadow = castShadows;
+  cushion.receiveShadow = castShadows;
   saddle.add(cushion);
 
   // Steel saddle rails underneath
@@ -394,6 +397,8 @@ export class BicycleActor {
           })
     );
 
+    const bikeCastShadow = !mobileLite;
+
     // =========================================================================
     // 1. Main Steel Frame & Rear Triangle
     // =========================================================================
@@ -403,9 +408,9 @@ export class BicycleActor {
     const headBotPt = new THREE.Vector3(0, 0.665, 0.385);
     const headTopPt = new THREE.Vector3(0, 0.825, 0.34);
 
-    this.leanGroup.add(createTubeSegment(bbPt, seatTopPt, 0.017, 12, framePaintMat, trackG));
-    this.leanGroup.add(createTubeSegment(bbPt, headBotPt, 0.019, 12, framePaintMat, trackG));
-    this.leanGroup.add(createTubeSegment(seatMidPt, headTopPt, 0.016, 12, framePaintMat, trackG));
+    this.leanGroup.add(createTubeSegment(bbPt, seatTopPt, 0.017, 12, framePaintMat, trackG, bikeCastShadow));
+    this.leanGroup.add(createTubeSegment(bbPt, headBotPt, 0.019, 12, framePaintMat, trackG, bikeCastShadow));
+    this.leanGroup.add(createTubeSegment(seatMidPt, headTopPt, 0.016, 12, framePaintMat, trackG, bikeCastShadow));
 
     // Head tube
     const headTube = createTubeSegment(
@@ -414,7 +419,8 @@ export class BicycleActor {
       0.022,
       14,
       framePaintMat,
-      trackG
+      trackG,
+      bikeCastShadow
     );
     this.leanGroup.add(headTube);
 
@@ -425,7 +431,7 @@ export class BicycleActor {
     );
     bbShell.rotation.z = Math.PI / 2;
     bbShell.position.copy(bbPt);
-    bbShell.castShadow = true;
+    bbShell.castShadow = bikeCastShadow;
     this.leanGroup.add(bbShell);
 
     // Rear stays (chainstays & seatstays to rear dropouts at x = ±0.062)
@@ -433,8 +439,8 @@ export class BicycleActor {
       const rearDrop = new THREE.Vector3(sideX, BIKE_WHEEL_RADIUS, BIKE_REAR_AXLE_Z);
       const bbSide = new THREE.Vector3(sideX * 0.45, BIKE_BB_Y, BIKE_BB_Z);
       const seatAttach = new THREE.Vector3(sideX * 0.25, 0.65, -0.25);
-      this.leanGroup.add(createTubeSegment(bbSide, rearDrop, 0.01, 8, framePaintMat, trackG));
-      this.leanGroup.add(createTubeSegment(seatAttach, rearDrop, 0.0085, 8, framePaintMat, trackG));
+      this.leanGroup.add(createTubeSegment(bbSide, rearDrop, 0.01, 8, framePaintMat, trackG, bikeCastShadow));
+      this.leanGroup.add(createTubeSegment(seatAttach, rearDrop, 0.0085, 8, framePaintMat, trackG, bikeCastShadow));
     }
 
     // Rear wheel & sprocket
@@ -444,7 +450,8 @@ export class BicycleActor {
       chromeMat,
       spokeMat,
       amberReflectorMat,
-      trackG
+      trackG,
+      bikeCastShadow
     );
     this.rearWheel.position.set(0, BIKE_WHEEL_RADIUS, BIKE_REAR_AXLE_Z);
     this.leanGroup.add(this.rearWheel);
@@ -466,7 +473,7 @@ export class BicycleActor {
     rearFender.position.set(0, BIKE_WHEEL_RADIUS, BIKE_REAR_AXLE_Z);
     rearFender.rotation.x = Math.PI * 0.08;
     rearFender.scale.x = 1.6;
-    rearFender.castShadow = true;
+    rearFender.castShadow = bikeCastShadow;
     this.leanGroup.add(rearFender);
 
     // Rear luggage rack (bagageiro urbano) & taillight
@@ -480,7 +487,8 @@ export class BicycleActor {
           0.0065,
           6,
           matteBlackMat,
-          trackG
+          trackG,
+          bikeCastShadow
         )
       );
       this.leanGroup.add(
@@ -490,7 +498,8 @@ export class BicycleActor {
           0.0055,
           6,
           matteBlackMat,
-          trackG
+          trackG,
+          bikeCastShadow
         )
       );
       this.leanGroup.add(
@@ -500,7 +509,8 @@ export class BicycleActor {
           0.0055,
           6,
           matteBlackMat,
-          trackG
+          trackG,
+          bikeCastShadow
         )
       );
     }
@@ -512,7 +522,8 @@ export class BicycleActor {
           0.005,
           6,
           matteBlackMat,
-          trackG
+          trackG,
+          bikeCastShadow
         )
       );
     }
@@ -527,7 +538,7 @@ export class BicycleActor {
     // 2. Seatpost & Leather Saddle
     // =========================================================================
     const seatPostTop = new THREE.Vector3(0, 0.815, -0.312);
-    this.leanGroup.add(createTubeSegment(seatTopPt, seatPostTop, 0.0125, 10, chromeMat, trackG));
+    this.leanGroup.add(createTubeSegment(seatTopPt, seatPostTop, 0.0125, 10, chromeMat, trackG, bikeCastShadow));
 
     const seatClamp = new THREE.Mesh(
       trackG(new THREE.CylinderGeometry(0.021, 0.021, 0.022, 12)),
@@ -537,7 +548,7 @@ export class BicycleActor {
     seatClamp.rotation.x = -0.32;
     this.leanGroup.add(seatClamp);
 
-    const saddleGroup = buildSaddleMesh(leatherMat, chromeMat, trackG);
+    const saddleGroup = buildSaddleMesh(leatherMat, chromeMat, trackG, bikeCastShadow);
     saddleGroup.position.set(0, 0.842, -0.322);
     this.leanGroup.add(saddleGroup);
 
@@ -560,7 +571,7 @@ export class BicycleActor {
     );
     chainring.rotation.z = Math.PI / 2;
     chainring.position.x = -0.048;
-    chainring.castShadow = true;
+    chainring.castShadow = bikeCastShadow;
     this.crankPivot.add(chainring);
 
     const chainringSpider = new THREE.Mesh(
@@ -603,7 +614,8 @@ export class BicycleActor {
         0.011,
         8,
         chromeMat,
-        trackG
+        trackG,
+        bikeCastShadow
       );
       this.crankPivot.add(arm);
 
@@ -623,7 +635,7 @@ export class BicycleActor {
         trackG(new THREE.BoxGeometry(0.094, 0.018, 0.082)),
         matteBlackMat
       );
-      body.castShadow = true;
+      body.castShadow = bikeCastShadow;
       pedalPivot.add(body);
 
       const reflF = new THREE.Mesh(
@@ -678,7 +690,7 @@ export class BicycleActor {
     for (const sx of [-0.054, 0.054]) {
       const crownSide = new THREE.Vector3(sx * 0.85, 0.64, 0.395);
       const axleSide = new THREE.Vector3(sx, BIKE_WHEEL_RADIUS, BIKE_FRONT_AXLE_Z);
-      bikeSub.add(createTubeSegment(crownSide, axleSide, 0.011, 8, framePaintMat, trackG));
+      bikeSub.add(createTubeSegment(crownSide, axleSide, 0.011, 8, framePaintMat, trackG, bikeCastShadow));
     }
 
     // Front wheel
@@ -688,7 +700,8 @@ export class BicycleActor {
       chromeMat,
       spokeMat,
       amberReflectorMat,
-      trackG
+      trackG,
+      bikeCastShadow
     );
     this.frontWheel.position.set(0, BIKE_WHEEL_RADIUS, BIKE_FRONT_AXLE_Z);
     bikeSub.add(this.frontWheel);
@@ -702,7 +715,7 @@ export class BicycleActor {
     frontFender.position.set(0, BIKE_WHEEL_RADIUS, BIKE_FRONT_AXLE_Z);
     frontFender.rotation.x = -Math.PI * 0.82;
     frontFender.scale.x = 1.6;
-    frontFender.castShadow = true;
+    frontFender.castShadow = bikeCastShadow;
     bikeSub.add(frontFender);
 
     // Front headlight mounted ahead of fork crown
@@ -740,8 +753,8 @@ export class BicycleActor {
     const stemBase = new THREE.Vector3(0, 0.835, 0.335);
     const stemElbow = new THREE.Vector3(0, 1.035, 0.285);
     const stemClamp = new THREE.Vector3(0, 1.045, 0.335);
-    bikeSub.add(createTubeSegment(stemBase, stemElbow, 0.012, 10, chromeMat, trackG));
-    bikeSub.add(createTubeSegment(stemElbow, stemClamp, 0.012, 10, chromeMat, trackG));
+    bikeSub.add(createTubeSegment(stemBase, stemElbow, 0.012, 10, chromeMat, trackG, bikeCastShadow));
+    bikeSub.add(createTubeSegment(stemElbow, stemClamp, 0.012, 10, chromeMat, trackG, bikeCastShadow));
 
     // Swept-back urban cruiser/commuter handlebars:
     // Grips at x = ±0.25, y = 1.068, z = +0.195 (comfortable ~88% arm reach with bent elbows)
@@ -758,14 +771,14 @@ export class BicycleActor {
       trackG(new THREE.TubeGeometry(hbCurve, 36, 0.011, 10, false)),
       chromeMat
     );
-    hbMesh.castShadow = true;
+    hbMesh.castShadow = bikeCastShadow;
     bikeSub.add(hbMesh);
 
     // Ribbed black rubber handlebar grips + brake levers + brass bell
     const buildGrip = (side: 1 | -1): THREE.Object3D => {
       const pOuter = new THREE.Vector3(side * 0.272, 1.066, 0.185);
       const pInner = new THREE.Vector3(side * 0.218, 1.068, 0.246);
-      const gripMesh = createTubeSegment(pOuter, pInner, 0.0155, 12, matteBlackMat, trackG);
+      const gripMesh = createTubeSegment(pOuter, pInner, 0.0155, 12, matteBlackMat, trackG, bikeCastShadow);
       bikeSub.add(gripMesh);
 
       // Brake lever forward of grip
@@ -824,7 +837,8 @@ export class BicycleActor {
       0.007,
       8,
       matteBlackMat,
-      trackG
+      trackG,
+      bikeCastShadow
     );
     this.kickstandPivot.add(standLeg);
 

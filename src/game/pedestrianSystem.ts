@@ -1276,9 +1276,12 @@ export class PedestrianSpawnerSystem {
     isGameplayActive: boolean,
     bikeX = 9999,
     bikeZ = 9999,
-    isVehicleNear?: PedestrianVehicleProbe
+    isVehicleNear?: PedestrianVehicleProbe,
+    camX = playerX,
+    camZ = playerZ
   ): void {
     const clampedDt = Math.min(0.05, Math.max(0.001, dt));
+    const activeRadiusSq = 85 * 85;
 
     if (isGameplayActive) {
       this.spawnTimer += clampedDt;
@@ -1306,6 +1309,14 @@ export class PedestrianSpawnerSystem {
         this.removePedestrianAt(i);
         continue;
       }
+
+      const cDx = ped.x - camX;
+      const cDz = ped.z - camZ;
+      if (ped.state !== 'talking' && cDx * cDx + cDz * cDz > activeRadiusSq) {
+        ped.root.visible = false;
+        continue;
+      }
+      ped.root.visible = true;
 
       this.updatePedestrianBlink(ped, clampedDt);
       ped.retargetCooldown = Math.max(0, ped.retargetCooldown - clampedDt);

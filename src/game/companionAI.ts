@@ -77,7 +77,9 @@ export class CompanionController {
     dt: number,
     elapsed = 0,
     lookTarget?: THREE.Vector3,
-    dialoguePose?: DialogueCompanionPose | null
+    dialoguePose?: DialogueCompanionPose | null,
+    cameraX?: number,
+    cameraZ?: number
   ): void {
     if (!this.navGrid) {
       this.initWorld(world);
@@ -137,7 +139,10 @@ export class CompanionController {
         dialoguePose.lookTarget,
         world,
         undefined,
-        true
+        true,
+        undefined,
+        cameraX,
+        cameraZ
       );
       companion.syncTransform();
       return;
@@ -354,7 +359,9 @@ export class CompanionController {
       world,
       undefined,
       false,
-      this.playerPosScratch
+      this.playerPosScratch,
+      cameraX,
+      cameraZ
     );
     companion.syncTransform();
   }

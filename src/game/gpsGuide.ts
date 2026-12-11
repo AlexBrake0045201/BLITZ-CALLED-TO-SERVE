@@ -3,8 +3,8 @@ import { ActiveGpsTarget } from './housePool';
 import { STEP_UP_HEIGHT } from './physics';
 import { WorldColliders } from './types';
 
-const MAX_GPS_DASHES = 520;
-const DASH_SPACING_METERS = 0.60;
+const MAX_GPS_DASHES = 960;
+const DASH_SPACING_METERS = 0.45;
 const START_OFFSET_METERS = 1.15;
 const END_OFFSET_METERS = 0.95;
 const GROUND_Y_OFFSET = 0.03;
@@ -312,8 +312,8 @@ class OrthoStreetRouter {
 export class GpsGuide3D {
   public readonly group: THREE.Group;
 
-  private readonly dashGeo: THREE.PlaneGeometry;
-  private readonly dashMat: THREE.MeshBasicMaterial;
+  private readonly dashGeo: THREE.CircleGeometry;
+  private readonly dashMat: THREE.MeshStandardMaterial;
   private readonly dashInstanced: THREE.InstancedMesh;
 
   private readonly ringGroup: THREE.Group;
@@ -351,13 +351,17 @@ export class GpsGuide3D {
     this.group.name = 'gps-guide-3d';
     this.group.visible = false;
 
-    this.dashGeo = new THREE.PlaneGeometry(0.08, 0.34);
+    this.dashGeo = new THREE.CircleGeometry(0.055, 14);
     this.dashGeo.rotateX(-Math.PI / 2);
 
-    this.dashMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+    this.dashMat = new THREE.MeshStandardMaterial({
+      color: 0xfde047,
+      emissive: 0xfacc15,
+      emissiveIntensity: 1.35,
+      roughness: 0.42,
+      metalness: 0.0,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.92,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -3,
@@ -365,7 +369,7 @@ export class GpsGuide3D {
     });
 
     this.dashInstanced = new THREE.InstancedMesh(this.dashGeo, this.dashMat, MAX_GPS_DASHES);
-    this.dashInstanced.name = 'gps-ground-dashes';
+    this.dashInstanced.name = 'gps-ground-dots';
     this.dashInstanced.count = 0;
     this.dashInstanced.castShadow = false;
     this.dashInstanced.receiveShadow = false;
@@ -392,9 +396,9 @@ export class GpsGuide3D {
     });
 
     this.innerRingMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+      color: 0xfde047,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.82,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
@@ -556,13 +560,10 @@ export class GpsGuide3D {
       target.personName.toLowerCase().includes('batismo');
     this.baptismRouteActive = isBaptism;
 
-    if (isBaptism) {
-      this.dashMat.color.setHex(0xfbbf24);
-      this.innerRingMat.color.setHex(0xfbbf24);
-    } else {
-      this.dashMat.color.setHex(0x38bdf8);
-      this.innerRingMat.color.setHex(0x38bdf8);
-    }
+    this.dashMat.color.setHex(0xfde047);
+    this.dashMat.emissive.setHex(0xfacc15);
+    this.dashMat.emissiveIntensity = isBaptism ? 1.55 : 1.35;
+    this.innerRingMat.color.setHex(isBaptism ? 0xfbbf24 : 0xfde047);
 
     const targetKey = `${target.houseId}:${target.x.toFixed(2)}:${target.z.toFixed(2)}`;
     const proj =
@@ -601,21 +602,21 @@ export class GpsGuide3D {
       }
     }
 
-    // Consume passed dashes smoothly behind Elders and animate luminous forward flow
+    // Consume passed dots smoothly behind Elders and animate luminous forward flow
     const minVisibleDist = activeProj.progressDist + START_OFFSET_METERS;
     let visibleCount = 0;
     for (let i = 0; i < this.dashCount; i++) {
       if (this.dashDist[i] < minVisibleDist) continue;
-      const pulse = 0.88 + 0.16 * Math.sin(this.animTime * 5.2 - this.dashDist[i] * 1.4);
+      const pulse = 0.92 + 0.14 * Math.sin(this.animTime * 5.2 - this.dashDist[i] * 1.4);
       _dashDummy.position.set(this.dashX[i], this.dashY[i], this.dashZ[i]);
       _dashDummy.rotation.set(0, this.dashYaw[i], 0);
-      _dashDummy.scale.set(1, 1, pulse);
+      _dashDummy.scale.set(pulse, 1, pulse);
       _dashDummy.updateMatrix();
       this.dashInstanced.setMatrixAt(visibleCount++, _dashDummy.matrix);
     }
     this.dashInstanced.count = visibleCount;
     this.dashInstanced.instanceMatrix.needsUpdate = true;
-    this.dashMat.opacity = 0.78 + 0.12 * Math.sin(this.animTime * 2.8);
+    this.dashMat.opacity = 0.84 + 0.1 * Math.sin(this.animTime * 2.8);
 
     // Position and pulse destination glowing ring on the porch threshold
     const ringY = world.groundHeightAt(target.x, target.z) + GROUND_Y_OFFSET + 0.02;

@@ -298,7 +298,6 @@ export interface MissionaryActorConfig extends MissionaryUniformOptions {
   initialZ: number;
   initialYaw: number;
   useIdleVariation?: boolean;
-  mobileLite?: boolean;
   onFootstep?: (isRunning: boolean, foot: FootSide, worldX: number, worldZ: number) => void;
 }
 
@@ -359,7 +358,7 @@ export class MissionaryActor {
   private blinkActive = false;
   private blinkProgress = 0;
   private playerEyelids: PlayerEyelidsRig | null = null;
-  private playerHeadMat: THREE.MeshPhysicalMaterial | THREE.MeshLambertMaterial | null = null;
+  private playerHeadMat: THREE.MeshPhysicalMaterial | null = null;
   private headBone: THREE.Object3D | null = null;
   private companionMorphMeshes: Array<{ mesh: THREE.Mesh; eyesClosedIdx: number }> = [];
 
@@ -414,175 +413,88 @@ export class MissionaryActor {
     let spine2Bone: THREE.Object3D | null = null;
     let headBone: THREE.Object3D | null = null;
 
-    const mobileLite = Boolean(config.mobileLite);
-
     if (config.variant === 'player') {
-      if (mobileLite) {
-        let origDiffuseMap: THREE.Texture | null = null;
-        this.model.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh && mesh.material && !origDiffuseMap) {
-            const mat = (Array.isArray(mesh.material)
-              ? mesh.material[0]
-              : mesh.material) as THREE.MeshStandardMaterial;
-            if (mat.map) origDiffuseMap = mat.map;
-          }
-        });
+      // Single-atlas model (missionary_base.glb) -> multi-zone MeshPhysicalMaterial
+      let origDiffuseImage: CanvasImageSource | null = null;
+      let origNormalImage: CanvasImageSource | null = null;
+      let fallbackNormal: THREE.Texture | null = null;
 
-        const playerMat = new THREE.MeshLambertMaterial({
-          map: origDiffuseMap,
-          color: 0xffffff,
-        });
-        this.disposables.push(() => playerMat.dispose());
-
-        const playerHeadMat = playerMat.clone();
-        this.playerHeadMat = playerHeadMat;
-        this.disposables.push(() => playerHeadMat.dispose());
-
-        this.model.traverse((child) => {
-          if (child.name === 'Spine2') spine2Bone = child;
-          if (child.name === 'Head') {
-            headBone = child;
-            this.headBone = child;
-          }
-          if (child.name === 'LeftEye') this.leftEyeBone = child;
-          if (child.name === 'RightEye') this.rightEyeBone = child;
-          const mesh = child as THREE.Mesh;
-          if (mesh.isMesh) {
-            const skMesh = mesh as THREE.SkinnedMesh;
-            if (skMesh.isSkinnedMesh && splitPlayerHeadDrawGroup(skMesh)) {
-              this.disposables.push(() => skMesh.geometry.dispose());
-              mesh.material = [playerMat, playerHeadMat];
-            } else {
-              mesh.material = playerMat;
-            }
-            mesh.castShadow = false;
-            mesh.receiveShadow = false;
-            mesh.frustumCulled = false;
-          }
-        });
-      } else {
-        // Single-atlas model (missionary_base.glb) -> multi-zone MeshPhysicalMaterial (PC)
-        let origDiffuseImage: CanvasImageSource | null = null;
-        let origNormalImage: CanvasImageSource | null = null;
-        let fallbackNormal: THREE.Texture | null = null;
-
-        this.model.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh && mesh.material) {
-            const mat = (Array.isArray(mesh.material)
-              ? mesh.material[0]
-              : mesh.material) as THREE.MeshStandardMaterial;
-            if (mat.map?.image) origDiffuseImage = mat.map.image as CanvasImageSource;
-            if (mat.normalMap) {
-              fallbackNormal = mat.normalMap;
-              if (mat.normalMap.image) {
-                origNormalImage = mat.normalMap.image as CanvasImageSource;
-              }
+      this.model.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && mesh.material) {
+          const mat = (Array.isArray(mesh.material)
+            ? mesh.material[0]
+            : mesh.material) as THREE.MeshStandardMaterial;
+          if (mat.map?.image) origDiffuseImage = mat.map.image as CanvasImageSource;
+          if (mat.normalMap) {
+            fallbackNormal = mat.normalMap;
+            if (mat.normalMap.image) {
+              origNormalImage = mat.normalMap.image as CanvasImageSource;
             }
           }
-        });
-
-        const charAtlasSize = maxAnisotropy <= 2 ? 512 : 1024;
-        const atlasSet = origDiffuseImage
-          ? bakePlayerPbrAtlases(origDiffuseImage, origNormalImage, maxAnisotropy, charAtlasSize)
-          : null;
-        if (atlasSet) this.disposables.push(() => atlasSet.dispose());
-
-        const playerMat = new THREE.MeshPhysicalMaterial({
-          map: atlasSet?.map ?? null,
-          normalMap: atlasSet?.normalMap ?? fallbackNormal,
-          normalScale: new THREE.Vector2(0.75, 0.75),
-          roughness: atlasSet ? 1.0 : 0.88,
-          roughnessMap: atlasSet?.roughnessMap ?? null,
-          metalness: 0.02,
-          clearcoat: atlasSet ? 1.0 : 0.0,
-          clearcoatRoughness: 0.07,
-          clearcoatMap: atlasSet?.clearcoatMap ?? null,
-          sheen: 0.35,
-          sheenRoughness: 0.70,
-          sheenColor: new THREE.Color(0xe6eaf2),
-          sheenColorMap: atlasSet?.sheenColorMap ?? null,
-          envMapIntensity: 0.46,
-        });
-        applySkinSssAndAoShader(playerMat, { isPlayerAtlas: true });
-        this.disposables.push(() => playerMat.dispose());
-
-        const playerHeadMat = playerMat.clone();
-        applySkinSssAndAoShader(playerHeadMat, { isPlayerAtlas: true });
-        this.playerHeadMat = playerHeadMat;
-        this.disposables.push(() => playerHeadMat.dispose());
-
-        this.model.traverse((child) => {
-          if (child.name === 'Spine2') spine2Bone = child;
-          if (child.name === 'Head') {
-            headBone = child;
-            this.headBone = child;
-          }
-          if (child.name === 'LeftEye') this.leftEyeBone = child;
-          if (child.name === 'RightEye') this.rightEyeBone = child;
-          const mesh = child as THREE.Mesh;
-          if (mesh.isMesh) {
-            const skMesh = mesh as THREE.SkinnedMesh;
-            if (skMesh.isSkinnedMesh && splitPlayerHeadDrawGroup(skMesh)) {
-              this.disposables.push(() => skMesh.geometry.dispose());
-              mesh.material = [playerMat, playerHeadMat];
-            } else {
-              mesh.material = playerMat;
-            }
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            mesh.frustumCulled = false;
-          }
-        });
-
-        if (headBone) {
-          const lidHex = sampleCanvasSkinHex(atlasSet?.map.image as CanvasImageSource | undefined);
-          this.playerEyelids = attachPlayerEyelids(headBone, lidHex);
-          this.disposables.push(() => this.playerEyelids?.dispose());
         }
-      }
-    } else if (mobileLite) {
-      // Mobile Lite modular companion: lightweight MeshLambertMaterial with original GLB albedo
+      });
+
+      const charAtlasSize = maxAnisotropy <= 2 ? 512 : 1024;
+      const atlasSet = origDiffuseImage
+        ? bakePlayerPbrAtlases(origDiffuseImage, origNormalImage, maxAnisotropy, charAtlasSize)
+        : null;
+      if (atlasSet) this.disposables.push(() => atlasSet.dispose());
+
+      const playerMat = new THREE.MeshPhysicalMaterial({
+        map: atlasSet?.map ?? null,
+        normalMap: atlasSet?.normalMap ?? fallbackNormal,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: atlasSet ? 1.0 : 0.88,
+        roughnessMap: atlasSet?.roughnessMap ?? null,
+        metalness: 0.02,
+        clearcoat: atlasSet ? 1.0 : 0.0,
+        clearcoatRoughness: 0.07,
+        clearcoatMap: atlasSet?.clearcoatMap ?? null,
+        sheen: 0.35,
+        sheenRoughness: 0.70,
+        sheenColor: new THREE.Color(0xe6eaf2),
+        sheenColorMap: atlasSet?.sheenColorMap ?? null,
+        envMapIntensity: 0.46,
+      });
+      applySkinSssAndAoShader(playerMat, { isPlayerAtlas: true });
+      this.disposables.push(() => playerMat.dispose());
+
+      const playerHeadMat = playerMat.clone();
+      applySkinSssAndAoShader(playerHeadMat, { isPlayerAtlas: true });
+      this.playerHeadMat = playerHeadMat;
+      this.disposables.push(() => playerHeadMat.dispose());
+
       this.model.traverse((child) => {
         if (child.name === 'Spine2') spine2Bone = child;
-        if (child.name === 'Head') headBone = child;
+        if (child.name === 'Head') {
+          headBone = child;
+          this.headBone = child;
+        }
         if (child.name === 'LeftEye') this.leftEyeBone = child;
         if (child.name === 'RightEye') this.rightEyeBone = child;
-
         const mesh = child as THREE.Mesh;
-        if (!mesh.isMesh || !mesh.material) return;
-
-        const eyesClosedIdx = mesh.morphTargetDictionary?.['eyesClosed'];
-        if (typeof eyesClosedIdx === 'number' && mesh.morphTargetInfluences) {
-          this.companionMorphMeshes.push({ mesh, eyesClosedIdx });
+        if (mesh.isMesh) {
+          const skMesh = mesh as THREE.SkinnedMesh;
+          if (skMesh.isSkinnedMesh && splitPlayerHeadDrawGroup(skMesh)) {
+            this.disposables.push(() => skMesh.geometry.dispose());
+            mesh.material = [playerMat, playerHeadMat];
+          } else {
+            mesh.material = playerMat;
+          }
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          mesh.frustumCulled = false;
         }
-
-        const origMat = (Array.isArray(mesh.material)
-          ? mesh.material[0]
-          : mesh.material) as THREE.MeshStandardMaterial;
-
-        const mName = mesh.name;
-        const tintColor =
-          mName === 'Wolf3D_Outfit_Top'
-            ? 0xf4f6f9
-            : mName === 'Wolf3D_Outfit_Bottom'
-              ? 0x262d3a
-              : origMat.color
-                ? origMat.color.clone()
-                : 0xffffff;
-        const newMat = new THREE.MeshLambertMaterial({
-          map: origMat.map ?? null,
-          color: tintColor,
-        });
-        this.disposables.push(() => newMat.dispose());
-        mesh.material = newMat;
-        mesh.castShadow = false;
-        mesh.receiveShadow = false;
-        mesh.frustumCulled = false;
       });
+
+      if (headBone) {
+        const lidHex = sampleCanvasSkinHex(atlasSet?.map.image as CanvasImageSource | undefined);
+        this.playerEyelids = attachPlayerEyelids(headBone, lidHex);
+        this.disposables.push(() => this.playerEyelids?.dispose());
+      }
     } else {
-      // Multi-part modular human model (missionary_companion.glb) -> dedicated PBR materials per part (PC)
+      // Multi-part modular human model (missionary_companion.glb) -> dedicated PBR materials per part
       const uniformPbr = getSharedUniformPbrPack(resourceTracker, maxAnisotropy);
       if (!resourceTracker) {
         this.disposables.push(
@@ -1127,7 +1039,9 @@ export class MissionaryActor {
     world?: WorldColliders,
     turnIntentYaw?: number,
     suppressIdleGestures = false,
-    partnerPos?: THREE.Vector3
+    partnerPos?: THREE.Vector3,
+    cameraX?: number,
+    cameraZ?: number
   ): void {
     this.speed = horizontalSpeed;
     this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
@@ -1396,8 +1310,12 @@ export class MissionaryActor {
     // Sync transform before Foot IK so world floor queries use exact actor XZ & Y
     this.syncTransform();
 
-    // Two-Bone Foot IK + Pelvis curb compensation + exact Foot-Strike audio trigger
+    // Two-Bone Foot IK + Pelvis curb compensation + exact Foot-Strike audio trigger (active within 25u of camera)
     this.currentRunningStep = isSprinting && horizontalSpeed > 2.2;
+    const cameraDistSq =
+      cameraX !== undefined && cameraZ !== undefined
+        ? (this.x - cameraX) * (this.x - cameraX) + (this.z - cameraZ) * (this.z - cameraZ)
+        : undefined;
     this.footIK.solve(
       this.cyclingRig,
       this.root,
@@ -1408,7 +1326,8 @@ export class MissionaryActor {
       wIdle,
       dt,
       world,
-      this.onFootstep ? this.handleFootIKStrike : undefined
+      this.onFootstep ? this.handleFootIKStrike : undefined,
+      cameraDistSq
     );
 
     // Project grounded body + per-foot multiplicative contact shadows onto real terrain elevation
@@ -1445,6 +1364,9 @@ export class MissionaryActor {
       this.rightFootShadowMat.uniforms.uOpacity.value =
         0.50 * (1 - THREE.MathUtils.smoothstep(this.footIK.rightClearance, 0.04, 0.24));
       this.rightFootShadow.visible = true;
+    } else {
+      this.leftFootShadow.visible = false;
+      this.rightFootShadow.visible = false;
     }
 
     // Secondary physics on 3D Tie & Dual-Strap Backpack

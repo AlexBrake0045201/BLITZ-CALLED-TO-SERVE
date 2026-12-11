@@ -158,8 +158,13 @@ export class FootIKSolver {
     idleWeight: number,
     dt: number,
     world?: WorldColliders,
-    onFootStrike?: (foot: FootSide, worldX: number, worldZ: number) => void
+    onFootStrike?: (foot: FootSide, worldX: number, worldZ: number) => void,
+    cameraDistSq?: number
   ): void {
+    if (cameraDistSq !== undefined && cameraDistSq >= 625) {
+      this.hasValidFootCoords = false;
+      return;
+    }
     const leftFoot = rig.leftFoot;
     const rightFoot = rig.rightFoot;
     if (!leftFoot || !rightFoot) return;

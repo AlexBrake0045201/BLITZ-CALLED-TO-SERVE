@@ -235,6 +235,8 @@ export class TrafficSystem {
 
   private readonly carModels: THREE.Object3D[] = [];
   private readonly parkedModels: THREE.Object3D[] = [];
+  private readonly parkedGroundYs: number[] = [];
+  private readonly parkedVisibleState: boolean[] = [];
   private shadowInst: THREE.InstancedMesh | null = null;
   private parkedShadowInst: THREE.InstancedMesh | null = null;
   private disposed = false;
@@ -290,7 +292,7 @@ export class TrafficSystem {
       }
     }
 
-    const maxCars = Math.min(mobileLite ? 3 : 10, this.lanes.length);
+    const maxCars = Math.min(mobileLite ? 4 : 6, this.lanes.length);
     for (let i = 0; i < maxCars; i++) {
       const laneIdx = i % this.lanes.length;
       const lane = this.lanes[laneIdx];
@@ -337,14 +339,21 @@ export class TrafficSystem {
       this.group.add(this.shadowInst);
     }
 
+    if (this.shadowInst) {
+      this.shadowInst.frustumCulled = false;
+    }
+
     if (this.parkedSlots.length > 0) {
       this.parkedShadowInst = new THREE.InstancedMesh(shadowGeo, shadowMat, this.parkedSlots.length);
       this.parkedShadowInst.castShadow = false;
       this.parkedShadowInst.receiveShadow = false;
+      this.parkedShadowInst.frustumCulled = false;
       this.parkedShadowInst.name = 'parked-cars-contact-shadows';
       for (let i = 0; i < this.parkedSlots.length; i++) {
         const s = this.parkedSlots[i];
         const gy = colliders.groundHeightAt(s.x, s.z);
+        this.parkedGroundYs.push(gy);
+        this.parkedVisibleState.push(true);
         _carDummy.position.set(s.x, gy, s.z);
         _carDummy.rotation.set(0, s.yaw, 0);
         _carDummy.scale.set(1, 1, 1);
@@ -538,14 +547,33 @@ export class TrafficSystem {
     companionZ: number,
     bikeX: number,
     bikeZ: number,
-    nightFactor: number
+    nightFactor: number,
+    camX: number = playerX,
+    camZ: number = playerZ
   ): void {
-    if (this.cars.length === 0) return;
-
     const clampedDt = Math.min(0.05, Math.max(0.001, dt));
+    const activeDistSq = 85 * 85;
 
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
+      const dxCam = car.wx - camX;
+      const dzCam = car.wz - camZ;
+      const isFar = dxCam * dxCam + dzCam * dzCam > activeDistSq;
+
+      if (isFar && !car.turnState) {
+        const lane = this.lanes[car.laneIdx];
+        car.along += lane.dir * car.speed * clampedDt;
+        if (lane.dir > 0 && car.along > lane.maxRange) {
+          car.along = lane.minRange;
+        } else if (lane.dir < 0 && car.along < lane.minRange) {
+          car.along = lane.maxRange;
+        }
+        car.wx = lane.axis === 'x' ? car.along : lane.fixedCoord;
+        car.wz = lane.axis === 'x' ? lane.fixedCoord : car.along;
+        car.yaw = laneYaw(lane.axis, lane.dir);
+        continue;
+      }
+
       car.turnCooldown = Math.max(0, car.turnCooldown - clampedDt);
 
       const fx = Math.sin(car.yaw);
@@ -648,7 +676,7 @@ export class TrafficSystem {
       car.y = this.colliders.groundHeightAt(car.wx, car.wz);
     }
 
-    this.syncInstances(nightFactor);
+    this.syncInstances(nightFactor, camX, camZ, true);
   }
 
   public resolveActorVehicleSeparation(pos: { x: number; z: number }, actorRadius: number): void {
@@ -706,26 +734,77 @@ export class TrafficSystem {
     return false;
   }
 
-  private syncInstances(_nightFactor: number): void {
+  private syncInstances(
+    _nightFactor: number,
+    camX = 0,
+    camZ = 0,
+    useCamCull = false
+  ): void {
+    const cullDistSq = 85 * 85;
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
+      const dx = car.wx - camX;
+      const dz = car.wz - camZ;
+      const visible = !useCamCull || dx * dx + dz * dz <= cullDistSq;
+
       if (i < this.carModels.length) {
         const model = this.carModels[i];
-        model.position.set(car.wx, car.y, car.wz);
-        model.rotation.set(0, car.yaw, 0);
+        model.visible = visible;
+        if (visible) {
+          model.position.set(car.wx, car.y, car.wz);
+          model.rotation.set(0, car.yaw, 0);
+        }
       }
 
       if (this.shadowInst) {
-        _carDummy.position.set(car.wx, car.y, car.wz);
-        _carDummy.rotation.set(0, car.yaw, 0);
-        _carDummy.scale.set(1, 1, 1);
+        if (visible) {
+          _carDummy.position.set(car.wx, car.y, car.wz);
+          _carDummy.rotation.set(0, car.yaw, 0);
+          _carDummy.scale.set(1, 1, 1);
+        } else {
+          _carDummy.position.set(car.wx, -200, car.wz);
+          _carDummy.rotation.set(0, 0, 0);
+          _carDummy.scale.set(0, 0, 0);
+        }
         _carDummy.updateMatrix();
         this.shadowInst.setMatrixAt(i, _carDummy.matrix);
       }
     }
 
-    if (this.shadowInst) {
+    if (this.shadowInst && this.cars.length > 0) {
       this.shadowInst.instanceMatrix.needsUpdate = true;
+    }
+
+    if (useCamCull && this.parkedSlots.length > 0) {
+      let parkedShadowDirty = false;
+      for (let i = 0; i < this.parkedSlots.length; i++) {
+        const s = this.parkedSlots[i];
+        const dx = s.x - camX;
+        const dz = s.z - camZ;
+        const visible = dx * dx + dz * dz <= cullDistSq;
+
+        if (i < this.parkedModels.length) {
+          this.parkedModels[i].visible = visible;
+        }
+        if (this.parkedShadowInst && this.parkedVisibleState[i] !== visible) {
+          this.parkedVisibleState[i] = visible;
+          if (visible) {
+            _carDummy.position.set(s.x, this.parkedGroundYs[i], s.z);
+            _carDummy.rotation.set(0, s.yaw, 0);
+            _carDummy.scale.set(1, 1, 1);
+          } else {
+            _carDummy.position.set(s.x, -200, s.z);
+            _carDummy.rotation.set(0, 0, 0);
+            _carDummy.scale.set(0, 0, 0);
+          }
+          _carDummy.updateMatrix();
+          this.parkedShadowInst.setMatrixAt(i, _carDummy.matrix);
+          parkedShadowDirty = true;
+        }
+      }
+      if (parkedShadowDirty && this.parkedShadowInst) {
+        this.parkedShadowInst.instanceMatrix.needsUpdate = true;
+      }
     }
   }
 }

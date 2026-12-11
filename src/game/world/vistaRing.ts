@@ -231,42 +231,6 @@ function buildRadialBandGeometry(
   return geo;
 }
 
-/**
- * Low-poly distant neighborhood building archetype (terracotta roof + cream plaster body)
- * with per-vertex tint multipliers so instanced color variations preserve roof/wall contrast.
- */
-function buildDistantHouseSilhouetteGeometry(): THREE.BufferGeometry {
-  const wall = new THREE.BoxGeometry(1, 0.72, 1);
-  wall.translate(0, 0.36, 0);
-  const wallPos = wall.attributes.position as THREE.BufferAttribute;
-  const wallCols = new Float32Array(wallPos.count * 3);
-  for (let i = 0; i < wallPos.count; i++) {
-    const shade = wallPos.getY(i) > 0.35 ? 1.0 : 0.84;
-    wallCols[i * 3] = shade;
-    wallCols[i * 3 + 1] = shade * 0.98;
-    wallCols[i * 3 + 2] = shade * 0.95;
-  }
-  wall.setAttribute('color', new THREE.BufferAttribute(wallCols, 3));
-
-  const roof = new THREE.ConeGeometry(0.76, 0.34, 4);
-  roof.rotateY(Math.PI * 0.25);
-  roof.translate(0, 0.89, 0);
-  const roofPos = roof.attributes.position as THREE.BufferAttribute;
-  const roofCols = new Float32Array(roofPos.count * 3);
-  for (let i = 0; i < roofPos.count; i++) {
-    roofCols[i * 3] = 0.82;
-    roofCols[i * 3 + 1] = 0.56;
-    roofCols[i * 3 + 2] = 0.44;
-  }
-  roof.setAttribute('color', new THREE.BufferAttribute(roofCols, 3));
-
-  const merged = mergeGeometries([wall, roof], false);
-  wall.dispose();
-  roof.dispose();
-  merged.computeBoundingSphere();
-  return merged;
-}
-
 function buildDistantCanopyMassGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const main = new THREE.IcosahedronGeometry(1.0, 0);
@@ -487,27 +451,17 @@ float splatFbm(vec2 p) {
   apronMesh.frustumCulled = false;
   group.add(apronMesh);
 
-  // Layer 1: Distant neighborhood blocks & tree canopy masses (InstancedMesh, zero collision impact)
+  // Layer 1: Spaced forested tree canopy masses across surrounding hills (InstancedMesh, zero collision impact)
   const rand = mulberry32(41827);
-  const houseGeo = getGeo('vista:house-silhouette-geo', buildDistantHouseSilhouetteGeometry);
   const canopyGeo = getGeo('vista:canopy-mass-geo', buildDistantCanopyMassGeometry);
 
-  const houseMatrices: THREE.Matrix4[] = [];
-  const houseColors: THREE.Color[] = [];
   const canopyMatrices: THREE.Matrix4[] = [];
   const canopyColors: THREE.Color[] = [];
-  const buildingClearanceCircles: Array<{ x: number; z: number; rSq: number }> = [];
+  const placedCanopies: Array<{ x: number; z: number }> = [];
 
   const dummy = new THREE.Object3D();
   const tmpPos = { x: 0, z: 0 };
 
-  const blockWallPalette = [
-    new THREE.Color(0xc8bba8),
-    new THREE.Color(0xd2c2ac),
-    new THREE.Color(0xb8aea0),
-    new THREE.Color(0xc4b09a),
-    new THREE.Color(0xb4bcc2),
-  ];
   const treePalette = [
     new THREE.Color(0x4c6f3e),
     new THREE.Color(0x557a44),
@@ -515,39 +469,25 @@ float splatFbm(vec2 p) {
     new THREE.Color(0x628149),
   ];
 
-  // Distribute distant residential blocks + apartment silhouettes across 16m..92m outside map edge
-  const buildingCount = 190;
-  for (let i = 0; i < buildingCount; i++) {
-    const theta = (i / buildingCount) * Math.PI * 2 + (rand() - 0.5) * 0.04;
-    const outward = 16 + rand() * 76;
-    computeRingPosition(theta, outward, tmpPos);
-    const groundY = sampleApronHeight(tmpPos.x, tmpPos.z, outward) - 0.45;
-
-    const isMidRise = rand() < 0.22;
-    const w = isMidRise ? 7.5 + rand() * 5.5 : 5.5 + rand() * 5.0;
-    const d = isMidRise ? 7.5 + rand() * 5.5 : 5.2 + rand() * 4.8;
-    const h = isMidRise ? 10.5 + rand() * 11.0 : 4.2 + rand() * 4.5;
-
-    dummy.position.set(tmpPos.x, groundY, tmpPos.z);
-    dummy.rotation.set(0, theta + (rand() - 0.5) * 0.5, 0);
-    dummy.scale.set(w, h, d);
-    dummy.updateMatrix();
-
-    houseMatrices.push(dummy.matrix.clone());
-    const clearR = Math.hypot(w * 0.5, d * 0.5) + 1.8;
-    buildingClearanceCircles.push({ x: tmpPos.x, z: tmpPos.z, rSq: clearR * clearR });
-
-    const baseTint = blockWallPalette[Math.floor(rand() * blockWallPalette.length)].clone();
-    baseTint.offsetHSL(0, 0, (rand() - 0.5) * 0.05);
-    houseColors.push(baseTint);
-  }
-
-  // Distribute distant neighborhood canopy masses interspersed around blocks
-  const canopyCount = 190;
-  for (let i = 0; i < canopyCount; i++) {
-    const theta = (i / canopyCount) * Math.PI * 2 + (rand() - 0.5) * 0.05;
+  // Distribute spaced forested canopy masses across 10m..98m outside playable map edge
+  const canopyAttempts = 220;
+  for (let i = 0; i < canopyAttempts; i++) {
+    const theta = (i / canopyAttempts) * Math.PI * 2 + (rand() - 0.5) * 0.08;
     const outward = 10 + rand() * 88;
     computeRingPosition(theta, outward, tmpPos);
+
+    let tooClose = false;
+    for (let c = 0; c < placedCanopies.length; c++) {
+      const dx = tmpPos.x - placedCanopies[c].x;
+      const dz = tmpPos.z - placedCanopies[c].z;
+      if (dx * dx + dz * dz < 14 * 14) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    placedCanopies.push({ x: tmpPos.x, z: tmpPos.z });
+
     const groundY = sampleApronHeight(tmpPos.x, tmpPos.z, outward) - 0.3;
 
     const sx = 4.2 + rand() * 4.8;
@@ -565,19 +505,6 @@ float splatFbm(vec2 p) {
     canopyColors.push(cTint);
   }
 
-  const houseInst = new THREE.InstancedMesh(houseGeo, layer1Mat, houseMatrices.length);
-  houseInst.name = 'vista-layer1-blocks';
-  houseInst.castShadow = false;
-  houseInst.receiveShadow = false;
-  houseInst.frustumCulled = false;
-  for (let i = 0; i < houseMatrices.length; i++) {
-    houseInst.setMatrixAt(i, houseMatrices[i]);
-    houseInst.setColorAt(i, houseColors[i]);
-  }
-  houseInst.instanceMatrix.needsUpdate = true;
-  if (houseInst.instanceColor) houseInst.instanceColor.needsUpdate = true;
-  group.add(houseInst);
-
   const canopyInst = new THREE.InstancedMesh(canopyGeo, layer1Mat, canopyMatrices.length);
   canopyInst.name = 'vista-layer1-canopies';
   canopyInst.castShadow = false;
@@ -591,10 +518,7 @@ float splatFbm(vec2 p) {
   if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
   group.add(canopyInst);
 
-  disposables.push(
-    () => houseInst.dispose(),
-    () => canopyInst.dispose()
-  );
+  disposables.push(() => canopyInst.dispose());
 
   // Sample hillside & perimeter margin grass placements across sculpted apron (0.8m .. 78m)
   const apronGrassSlots: VistaGrassSlot[] = [];
@@ -605,19 +529,6 @@ float splatFbm(vec2 p) {
     const theta = grassRng() * Math.PI * 2;
     const outward = 0.8 + Math.pow(grassRng(), 1.35) * 76;
     computeRingPosition(theta, outward, tmpPos);
-
-    // Keep clear of distant house blocks
-    let insideBlock = false;
-    for (let b = 0; b < buildingClearanceCircles.length; b++) {
-      const bc = buildingClearanceCircles[b];
-      const dx = tmpPos.x - bc.x;
-      const dz = tmpPos.z - bc.z;
-      if (dx * dx + dz * dz < bc.rSq) {
-        insideBlock = true;
-        break;
-      }
-    }
-    if (insideBlock) continue;
 
     // Estimate local slope & avoid dense patches on bare rock/clay trails
     const hC = sampleApronHeight(tmpPos.x, tmpPos.z, outward);
@@ -730,7 +641,6 @@ float splatFbm(vec2 p) {
   if (!resourceTracker) {
     disposables.push(
       () => apronGeo.dispose(),
-      () => houseGeo.dispose(),
       () => canopyGeo.dispose(),
       () => hillsGeo.dispose(),
       () => mountainGeo.dispose(),

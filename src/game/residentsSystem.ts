@@ -196,11 +196,15 @@ export class ResidentsSystem {
     playerX: number,
     playerZ: number,
     companionX: number,
-    companionZ: number
+    companionZ: number,
+    camX = playerX,
+    camZ = playerZ
   ): void {
     const clampedDt = Math.min(0.05, Math.max(0.001, dt));
     const headHome = nightFactor > 0.58;
     const indoorsCutoff = nightFactor > 0.88;
+    const activeRadius = this.mobileLite ? 56 : 85;
+    const activeRadiusSq = activeRadius * activeRadius;
 
     for (let i = 0; i < this.agents.length; i++) {
       const ag = this.agents[i];
@@ -209,13 +213,11 @@ export class ResidentsSystem {
         continue;
       }
 
-      if (this.mobileLite) {
-        const pDx = ag.x - playerX;
-        const pDz = ag.z - playerZ;
-        if (pDx * pDx + pDz * pDz > 56 * 56) {
-          ag.root.visible = false;
-          continue;
-        }
+      const cDx = ag.x - camX;
+      const cDz = ag.z - camZ;
+      if (cDx * cDx + cDz * cDz > activeRadiusSq) {
+        ag.root.visible = false;
+        continue;
       }
 
       const target = headHome ? ag.homePos : ag.goingToB ? ag.waypointB : ag.waypointA;

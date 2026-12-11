@@ -12,6 +12,13 @@ const ACTIVE_MAX_FPS = 60;
 const ECO_MAX_FPS = 28;
 const FRAME_JITTER_TOLERANCE_MS = 0.85;
 
+/**
+ * Hardware & battery ThermalGuard for mobile and desktop WebGL rendering.
+ * - Keeps full-parity WebGL renderer settings (antialias: true, high-performance) on both desktop and mobile hardware.
+ * - Enforces pixel ratio caps (<= 1.25 on real GPUs, 1.0 on software WebGL).
+ * - Runs a deterministic Frame Pacer capped at <= 60 FPS active and ~28 FPS Eco Mode when menus/modals are open or tab is hidden.
+ * - Prevents delta-time spikes when returning from background tabs.
+ */
 export class ThermalGuard {
   public readonly isMobileDevice: boolean;
   private platformMode: ThermalPlatformMode;
@@ -71,17 +78,9 @@ export class ThermalGuard {
 
   public getRendererParameters(
     isSoftwareGl: boolean
-  ): THREE.WebGLRendererParameters & { precision?: 'highp' | 'mediump' | 'lowp' } {
+  ): THREE.WebGLRendererParameters {
     this.isSoftwareGl = isSoftwareGl;
-    if (this.isMobileDevice) {
-      return {
-        antialias: false,
-        powerPreference: 'low-power',
-        precision: 'lowp',
-        stencil: false,
-      };
-    }
-    if (isSoftwareGl || this.platformMode === 'mobile') {
+    if (isSoftwareGl) {
       return {
         antialias: false,
         powerPreference: 'default',
@@ -93,32 +92,29 @@ export class ThermalGuard {
     };
   }
 
-  public getTargetPixelRatio(mode: ThermalPlatformMode = this.platformMode): number {
+  public getTargetPixelRatio(_mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 1;
-    if (this.isMobileDevice || mode === 'mobile') {
-      return 1;
-    }
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     return Math.min(dpr, 1.25);
   }
 
-  public getShadowMapResolution(mode: ThermalPlatformMode = this.platformMode): number {
+  public getShadowMapResolution(_mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 512;
-    return mode === 'mobile' || this.isMobileDevice ? 512 : 1024;
+    return 1024;
   }
 
-  public getPbrTextureSize(mode: ThermalPlatformMode = this.platformMode): number {
+  public getPbrTextureSize(_mode: ThermalPlatformMode = this.platformMode): number {
     if (this.isSoftwareGl) return 256;
-    return mode === 'mobile' || this.isMobileDevice ? 128 : 1024;
+    return 1024;
   }
 
   public getMaxAnisotropyCeiling(
     rendererMaxAnisotropy: number,
-    mode: ThermalPlatformMode = this.platformMode
+    _mode: ThermalPlatformMode = this.platformMode
   ): number {
     if (this.isSoftwareGl) return 1;
     const raw = Math.max(1, rendererMaxAnisotropy || 1);
-    return mode === 'mobile' || this.isMobileDevice ? Math.min(raw, 2) : Math.min(raw, 8);
+    return Math.min(raw, 8);
   }
 
   public resetClock(nowMs: number = performance.now()): void {
@@ -126,9 +122,17 @@ export class ThermalGuard {
     this.lastRenderTimeMs = 0;
   }
 
+  /**
+   * Frame Pacer check: processes every active rAF frame smoothly on desktop/mobile
+   * while throttling Eco Mode (~28 FPS) when modals are open and pausing hidden tabs.
+   */
   public shouldProcessFrame(nowMs: number): boolean {
     if (this.documentHidden) {
       return false;
+    }
+    if (!this.ecoRequestedByModal && !this.isSoftwareGl) {
+      this.lastRenderTimeMs = nowMs;
+      return true;
     }
     if (this.lastRenderTimeMs === 0) {
       this.lastRenderTimeMs = nowMs;
@@ -142,6 +146,9 @@ export class ThermalGuard {
     return true;
   }
 
+  /**
+   * Computes clamped simulation delta time (max 0.05s) and advances the clock cleanly.
+   */
   public consumeDeltaSeconds(nowMs: number): number {
     if (this.lastTickTimeMs === 0) {
       this.lastTickTimeMs = nowMs;
@@ -150,7 +157,7 @@ export class ThermalGuard {
     const rawDt = (nowMs - this.lastTickTimeMs) / 1000;
     this.lastTickTimeMs = nowMs;
     if (rawDt <= 0) return 1 / 60;
-    return rawDt > 0.14 ? 0.14 : rawDt;
+    return rawDt > 0.05 ? 0.05 : rawDt;
   }
 
   private notifyState(): void {

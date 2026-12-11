@@ -1680,8 +1680,7 @@ export async function loadExternalSaoPauloMap(
   maxAnisotropy: number,
   onProgress?: (pct: number) => void,
   resourceTracker?: ResourceTracker,
-  texSize = 256,
-  mobileLite = false
+  texSize = 256
 ): Promise<LoadedExternalMap> {
   const loader = new GLTFLoader();
   loader.setCrossOrigin('anonymous');
@@ -1752,14 +1751,14 @@ export async function loadExternalSaoPauloMap(
   const aniso = Math.min(Math.max(1, maxAnisotropy || 1), 8);
   let meshCount = 0;
 
-  // Cached procedural PBR surface maps (PC / full quality only; Mobile Lite uses fast MeshLambertMaterial)
-  const asphaltPbr = mobileLite ? null : getAsphaltPbr(resourceTracker, aniso, texSize);
-  const sidewalkPbr = mobileLite ? null : getSidewalkPbr(resourceTracker, aniso, texSize);
-  const kerbPbr = mobileLite ? null : getGraniteKerbPbr(resourceTracker, aniso, texSize);
-  const brickPbr = mobileLite ? null : getBrickPbr(resourceTracker, aniso, texSize);
-  const soilPbr = mobileLite ? null : getSoilPbr(resourceTracker, aniso, texSize);
-  const roofTilePbr = mobileLite ? null : getRoofTilePbr(resourceTracker, aniso, texSize);
-  const archPbr = mobileLite ? null : getSharedArchitecturalTextures(resourceTracker, aniso, texSize);
+  // Cached procedural PBR surface maps (full quality across desktop & mobile)
+  const asphaltPbr = getAsphaltPbr(resourceTracker, aniso, texSize);
+  const sidewalkPbr = getSidewalkPbr(resourceTracker, aniso, texSize);
+  const kerbPbr = getGraniteKerbPbr(resourceTracker, aniso, texSize);
+  const brickPbr = getBrickPbr(resourceTracker, aniso, texSize);
+  const soilPbr = getSoilPbr(resourceTracker, aniso, texSize);
+  const roofTilePbr = getRoofTilePbr(resourceTracker, aniso, texSize);
+  const archPbr = getSharedArchitecturalTextures(resourceTracker, aniso, texSize);
 
   if (
     asphaltPbr &&
@@ -1809,7 +1808,6 @@ export async function loadExternalSaoPauloMap(
   const glbStreetLensMats: THREE.MeshStandardMaterial[] = [];
   const streetLampPositions: Array<{ x: number; y: number; z: number }> = [];
   const _lampCenter = new THREE.Vector3();
-  const mobileMatMap = new Map<THREE.Material, THREE.Material>();
 
   rawScene.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
@@ -1851,8 +1849,8 @@ export async function loadExternalSaoPauloMap(
     }
 
     mesh.frustumCulled = true;
-    mesh.receiveShadow = !mobileLite && !isOriginalTreeMesh && !isOriginalCarMesh;
-    mesh.castShadow = !mobileLite && !isOriginalTreeMesh && !isOriginalCarMesh && !NO_SHADOW_CAST_MATS.has(matName);
+    mesh.receiveShadow = !isOriginalTreeMesh && !isOriginalCarMesh;
+    mesh.castShadow = false;
     if (isOriginalTreeMesh || isOriginalCarMesh) {
       // Replaced visually by organic instanced trees and detailed multi-color .glb cars after spatial rasterization
       mesh.visible = false;
@@ -1860,66 +1858,13 @@ export async function loadExternalSaoPauloMap(
 
     if (mesh.geometry) {
       uniqueGeos.add(mesh.geometry);
-      if (!mobileLite) {
-        const uvScale = PBR_UV_SCALE_BY_MAT[matName];
-        if (uvScale && !isOriginalTreeMesh) {
-          ensureWorldBoxUvsForMesh(mesh, uvScale, geoUseCounts, uniqueGeos);
-        }
+      const uvScale = PBR_UV_SCALE_BY_MAT[matName];
+      if (uvScale && !isOriginalTreeMesh) {
+        ensureWorldBoxUvsForMesh(mesh, uvScale, geoUseCounts, uniqueGeos);
       }
     }
 
-    if (mobileLite) {
-      const convertToMobileLambert = (srcMat: THREE.Material): THREE.Material => {
-        const existing = mobileMatMap.get(srcMat);
-        if (existing) return existing;
-        const std = srcMat as THREE.MeshStandardMaterial;
-        const mName = std.name || '';
-        const col = std.color ? std.color.clone() : new THREE.Color(0xc8c4bc);
-        if (mName === 'Asphalt' || mName === 'Asphalt patch, darker') col.setHex(0x2d3036);
-        else if (mName.startsWith('Paving slabs') || mName.startsWith('Concrete')) col.setHex(0xbcb6aa);
-        else if (mName === 'Kerbs, granite' || mName === 'Gutter, concrete') col.setHex(0x8e8d87);
-        else if (mName === 'Grass') col.setHex(0x4c723c);
-        else if (mName === 'House walls, pale grey') col.setHex(0xe0dbd0);
-        else if (mName.startsWith('Brick')) col.setHex(0x8c5540);
-        else if (mName === 'Roof tiles, terracotta') col.setHex(0xa8503a);
-
-        // Dispose heavy PBR maps from GLB material on Mobile Lite
-        std.normalMap?.dispose();
-        std.roughnessMap?.dispose();
-        std.aoMap?.dispose();
-        std.metalnessMap?.dispose();
-
-        const lambert = new THREE.MeshLambertMaterial({
-          name: mName,
-          color: col,
-          map: std.map ?? null,
-          transparent: std.transparent,
-          opacity: std.opacity,
-          side: std.side,
-        });
-        std.dispose();
-        mobileMatMap.set(srcMat, lambert);
-        uniqueMats.add(lambert);
-        if (
-          (mName === 'Window glass' || mName === 'Shop glazing (alpha-blended)') &&
-          !glbGlassMats.includes(lambert as unknown as THREE.MeshStandardMaterial)
-        ) {
-          glbGlassMats.push(lambert as unknown as THREE.MeshStandardMaterial);
-        } else if (
-          mName === 'Street light lens, lit' &&
-          !glbStreetLensMats.includes(lambert as unknown as THREE.MeshStandardMaterial)
-        ) {
-          glbStreetLensMats.push(lambert as unknown as THREE.MeshStandardMaterial);
-        }
-        return lambert;
-      };
-
-      if (Array.isArray(mesh.material)) {
-        mesh.material = mesh.material.map(convertToMobileLambert);
-      } else if (mesh.material) {
-        mesh.material = convertToMobileLambert(mesh.material);
-      }
-    } else if (
+    if (
       asphaltPbr &&
       sidewalkPbr &&
       kerbPbr &&
@@ -2294,7 +2239,7 @@ float gsNoise(vec2 p) {
           }
         }
       } else if (!isDecor) {
-        const blocksWalk = tMaxY >= 0.48 && tMinY <= 2.05;
+        const blocksWalk = !isCar && tMaxY >= 0.48 && tMinY <= 2.05;
         const marksCar = isCar && tMaxY >= 0.25 && tMinY <= 2.4;
         if (singleCell) {
           const cid = gz0 * cols + gx0;
@@ -2304,11 +2249,11 @@ float gsNoise(vec2 p) {
             if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
           }
           if (marksCar) carGrid[cid] = 1;
-          if (blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
-          if (!isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
+          if (!isCar && blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
+          if (!isCar && !isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
             preservedMaxHeight[cid] = tMaxY;
           }
-          if (tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
+          if (!isCar && tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
             radarTopY[cid] = tMaxY;
             radarTop[cid] = tColor;
           }
@@ -2330,11 +2275,11 @@ float gsNoise(vec2 p) {
                   if (tMaxY > obstacleTopY[cid]) obstacleTopY[cid] = tMaxY;
                 }
                 if (marksCar) carGrid[cid] = 1;
-                if (blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
-                if (!isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
+                if (!isCar && blocksCamera && tMaxY > maxHeight[cid]) maxHeight[cid] = tMaxY;
+                if (!isCar && !isStrippableDetached && blocksCamera && tMaxY > preservedMaxHeight[cid]) {
                   preservedMaxHeight[cid] = tMaxY;
                 }
-                if (tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
+                if (!isCar && tMaxY > radarTopY[cid] && tMaxY >= 0.52) {
                   radarTopY[cid] = tMaxY;
                   radarTop[cid] = tColor;
                 }
@@ -2345,6 +2290,83 @@ float gsNoise(vec2 p) {
       }
     }
   });
+
+  // Extract parked car slots, reduce by 75% (1-2 sparse cars per block, >=25m apart),
+  // and rebuild carGrid + collision + radar cleanly so removed cars leave zero invisible hitboxes.
+  const rawParkedCarShadows = extractParkedCarShadows(
+    carGrid,
+    groundY,
+    curbGrid,
+    radarGround,
+    minX,
+    minZ,
+    cellSize,
+    cols,
+    rows
+  );
+  const parkedCarShadows: ParkedCarShadowSlot[] = [];
+  if (rawParkedCarShadows.length > 0) {
+    const targetParkedCount = Math.max(1, Math.round(rawParkedCarShadows.length * 0.25));
+    const blockCounts = new Map<string, number>();
+    for (let i = 0; i < rawParkedCarShadows.length; i++) {
+      if (parkedCarShadows.length >= targetParkedCount) break;
+      const cand = rawParkedCarShadows[i];
+      const blockKey = `${Math.round(cand.x / 60)}_${Math.round(cand.z / 60)}`;
+      if ((blockCounts.get(blockKey) ?? 0) >= 2) continue;
+
+      let tooClose = false;
+      for (let j = 0; j < parkedCarShadows.length; j++) {
+        const dx = cand.x - parkedCarShadows[j].x;
+        const dz = cand.z - parkedCarShadows[j].z;
+        if (dx * dx + dz * dz < 25 * 25) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      parkedCarShadows.push(cand);
+      blockCounts.set(blockKey, (blockCounts.get(blockKey) ?? 0) + 1);
+    }
+  }
+
+  carGrid.fill(0);
+  for (let i = 0; i < parkedCarShadows.length; i++) {
+    const s = parkedCarShadows[i];
+    const cosY = Math.cos(s.yaw);
+    const sinY = Math.sin(s.yaw);
+    const hw = s.width * 0.5;
+    const hl = s.length * 0.5;
+    const rBound = Math.hypot(hw, hl) + cellSize;
+    const gx0 = Math.max(0, Math.floor((s.x - rBound - minX) / cellSize));
+    const gx1 = Math.min(cols - 1, Math.floor((s.x + rBound - minX) / cellSize));
+    const gz0 = Math.max(0, Math.floor((s.z - rBound - minZ) / cellSize));
+    const gz1 = Math.min(rows - 1, Math.floor((s.z + rBound - minZ) / cellSize));
+    const carTopY = s.y + 1.58;
+    for (let gz = gz0; gz <= gz1; gz++) {
+      const cz = minZ + (gz + 0.5) * cellSize;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cx = minX + (gx + 0.5) * cellSize;
+        const dx = cx - s.x;
+        const dz = cz - s.z;
+        const lx = Math.abs(dx * cosY - dz * sinY);
+        const lz = Math.abs(dx * sinY + dz * cosY);
+        if (lx <= hw && lz <= hl) {
+          const cid = gz * cols + gx;
+          carGrid[cid] = 1;
+          blocked[cid] = 1;
+          preservedBlocked[cid] = 1;
+          if (carTopY > obstacleTopY[cid]) obstacleTopY[cid] = carTopY;
+          if (carTopY > maxHeight[cid]) maxHeight[cid] = carTopY;
+          if (carTopY > preservedMaxHeight[cid]) preservedMaxHeight[cid] = carTopY;
+          if (carTopY > radarTopY[cid]) {
+            radarTopY[cid] = carTopY;
+            radarTop[cid] = 8;
+          }
+        }
+      }
+    }
+  }
 
   // Strip only House 1 structural triangles in Plot_3 after spatialGrid rasterization
   stripPlot3PilotHouseTriangles(rawScene, uniqueGeos);
@@ -2467,18 +2489,6 @@ float gsNoise(vec2 p) {
       'Falha de colisão ao posicionar os missionários: nenhum ponto livre encontrado no cenário.'
     );
   }
-
-  const parkedCarShadows = extractParkedCarShadows(
-    carGrid,
-    groundY,
-    curbGrid,
-    radarGround,
-    minX,
-    minZ,
-    cellSize,
-    cols,
-    rows
-  );
 
   return {
     group: mapGroup,
